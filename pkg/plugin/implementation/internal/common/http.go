@@ -107,6 +107,7 @@ func (s *Step) attempt(ctx context.Context, auth *authenticator, session session
 	if err != nil {
 		return nil, util.DoNotRetry(fmt.Errorf("could not build the request: %w", err))
 	}
+	req.Header.Set("User-Agent", util.UserAgent)
 	// Described only when one is actually sent. A call whose entire request
 	// went into the query string has no body, and announcing a JSON one it
 	// does not have is a claim some upstreams act on.

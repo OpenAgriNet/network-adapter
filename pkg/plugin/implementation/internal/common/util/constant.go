@@ -94,6 +94,10 @@ const (
 // this adapter's fault and not the caller's.
 const CodeUpstreamUnavailable = "NET_DOWNSTREAM_UNAVAILABLE"
 
+// UserAgent names the adapter on every call it makes. Some provider gateways
+// refuse Go's default name; Agmarknet's answers it with a 403.
+const UserAgent = "network-adapter"
+
 // How early an exchanged token stops being trusted. Must exceed the round trip
 // to the provider, so a request that passed the expiry check cannot arrive
 // after the token died. Costs one extra exchange per lifetime.
