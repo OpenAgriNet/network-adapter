@@ -279,6 +279,7 @@ func (s *Step) postForToken(ctx context.Context, cfg AuthProfile, payload []byte
 			fmt.Errorf("token request could not be built: %w", err))
 	}
 	req.Header.Set("Content-Type", contentType)
+	req.Header.Set("User-Agent", util.UserAgent)
 
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
