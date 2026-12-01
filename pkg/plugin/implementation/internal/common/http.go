@@ -102,7 +102,7 @@ func (s *Step) attempt(ctx context.Context, auth *authenticator, session session
 	}
 	// Named apart from the response body read further down, and asked for
 	// once: the header below describes whatever this is.
-	sending := util.RequestBody(method, mapped)
+	sending := util.RequestBody(method, mapped, call.SendsBody)
 	req, err := http.NewRequestWithContext(attemptCtx, method, endpoint, sending)
 	if err != nil {
 		return nil, util.DoNotRetry(fmt.Errorf("could not build the request: %w", err))

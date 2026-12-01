@@ -26,7 +26,7 @@ func BuildEndpoint(baseURL string, call model.ActionPlan, mapped []byte) (string
 	// belt and braces, for a row predating that rule.
 	endpoint := strings.TrimSuffix(baseURL, "/") + call.Path
 
-	query, _, err := Split(mapped, HasBody(call.Method))
+	query, _, err := Split(mapped, CarriesBody(call.Method, call.SendsBody))
 	if err != nil {
 		return "", err
 	}

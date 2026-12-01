@@ -1,6 +1,8 @@
 package util
 
 import (
+	"bytes"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -82,7 +84,7 @@ func TestAPostCarriesTheMappingsQueryFields(t *testing.T) {
 	if got != want {
 		t.Errorf("BuildEndpoint = %q, want %q", got, want)
 	}
-	if body := RequestBody(http.MethodPost, mapped); body != nil {
+	if body := RequestBody(http.MethodPost, mapped, false); body != nil {
 		t.Error("a request that was entirely query parameters was given a body as well")
 	}
 }
@@ -431,5 +433,37 @@ func TestVerifyPathRefusesDotSegmentsAndFragments(t *testing.T) {
 		if err := verifyPath(path); err != nil {
 			t.Errorf("verifyPath(%q) = %v, want nil", path, err)
 		}
+	}
+}
+
+// A GET whose operation declares a requestBody sends one, and keeps its
+// parameters out of the query string. AIF's loan status and ticket list are
+// the reason: they read the parameter from the body and answer "Request body
+// is empty." without it, while refusing POST outright.
+func TestAGetCanSendABodyWhenTheOperationDeclaresOne(t *testing.T) {
+	mapped := []byte(`{"loanApplicationNumber":2084955}`)
+	call := model.ActionPlan{Method: http.MethodGet, Path: "/Status", SendsBody: true}
+
+	got, err := BuildEndpoint("http://aif:9103", call, mapped)
+	if err != nil {
+		t.Fatalf("BuildEndpoint returned an unexpected error: %v", err)
+	}
+	if want := "http://aif:9103/Status"; got != want {
+		t.Errorf("BuildEndpoint = %q, want %q -- a declared body must not also become a query", got, want)
+	}
+	body := RequestBody(http.MethodGet, mapped, true)
+	if body == nil {
+		t.Fatal("a GET declaring a requestBody was given no body")
+	}
+	sent, _ := io.ReadAll(body)
+	if !bytes.Equal(bytes.TrimSpace(sent), mapped) {
+		t.Errorf("body = %s, want %s", sent, mapped)
+	}
+}
+
+// The declaration is opt-in: without it a GET behaves exactly as before.
+func TestAGetWithoutADeclarationStillSendsNoBody(t *testing.T) {
+	if body := RequestBody(http.MethodGet, []byte(`{"a":1}`), false); body != nil {
+		t.Error("a GET that declares no requestBody was given one")
 	}
 }

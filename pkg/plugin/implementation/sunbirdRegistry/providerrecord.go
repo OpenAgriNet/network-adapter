@@ -70,10 +70,15 @@ type providerBinding struct {
 // list of structs ignores them, the same way the key list on a participant
 // already does.
 type actionPlan struct {
-	Action    string `json:"action"`
-	Method    string `json:"method"`
-	Path      string `json:"path"`
-	Mappings  string `json:"mappings"`
+	Action   string `json:"action"`
+	Method   string `json:"method"`
+	Path     string `json:"path"`
+	Mappings string `json:"mappings"`
+	// SendsBody carries the operation's requestBody declaration for an
+	// upstream whose method alone does not settle it -- see
+	// model.ActionPlan.SendsBody. Absent on every row that does not need it,
+	// so an existing registry entry keeps today's behaviour.
+	SendsBody bool   `json:"sendsBody,omitempty"`
 	TimeoutMs int    `json:"timeoutMs"`
 	RetryMax  int    `json:"retryMax"`
 	Status    string `json:"status"`
@@ -336,6 +341,7 @@ func toProviderRecord(binding providerBinding, owner participant) *model.Provide
 			Method:    plan.Method,
 			Path:      plan.Path,
 			Mappings:  plan.Mappings,
+			SendsBody: plan.SendsBody,
 			TimeoutMs: plan.TimeoutMs,
 			RetryMax:  plan.RetryMax,
 		}
