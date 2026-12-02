@@ -403,6 +403,19 @@ func asText(value any) string {
 		return strings.TrimSpace(typed)
 	case float64:
 		return strconv.FormatFloat(typed, 'f', -1, 64)
+	case bool:
+		// A provider whose whole answer is "yes, that OTP was right" has no
+		// token to hand out, and the flag itself is what the session holds --
+		// PMFBY's verifyMobile answers {"verified": true} and nothing else.
+		//
+		// False is NOT rendered, deliberately. This runs on the upstream
+		// answer before the response mapping, so a refusal reaches it too, and
+		// a non-empty "false" would be a session: an unverified farmer could
+		// then file against another farmer's mobile.
+		if typed {
+			return "true"
+		}
+		return ""
 	default:
 		return ""
 	}

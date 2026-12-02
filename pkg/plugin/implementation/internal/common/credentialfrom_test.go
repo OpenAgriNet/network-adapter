@@ -157,3 +157,20 @@ func TestParseCredentialOverrides(t *testing.T) {
 		t.Error("a value that is not action=bindingKey was accepted")
 	}
 }
+
+// A provider that answers "yes, that OTP was right" and nothing else still
+// buys a session. PMFBY's verifyMobile does exactly that -- {"verified":true}
+// with no token anywhere in it -- and a boolean used to be dropped, so the
+// farmer answered their OTP correctly and the filing was refused for want of
+// a session that was never kept.
+func TestAVerificationFlagIsASession(t *testing.T) {
+	if got := asText(true); got != "true" {
+		t.Errorf("asText(true) = %q, want a token", got)
+	}
+	// The load-bearing half. keepSession runs on the upstream answer BEFORE
+	// the response mapping, so a refusal reaches it too; a non-empty token
+	// here would let a farmer who failed verification file anyway.
+	if got := asText(false); got != "" {
+		t.Errorf("asText(false) = %q, want no token at all", got)
+	}
+}
