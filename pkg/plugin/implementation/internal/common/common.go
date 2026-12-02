@@ -87,6 +87,13 @@ type Config struct {
 	// whose host serves it (ADR-0002).
 	HostedElsewhere map[string]map[string]string `yaml:"-" json:"-"`
 
+	// CredentialFrom: binding key -> action -> binding key whose credential
+	// that action sends. The mirror of HostedElsewhere: that one swaps the
+	// host and keeps the credential, this one swaps the credential and keeps
+	// the host. For a provider whose actions, not capabilities, sit behind
+	// different logins.
+	CredentialFrom map[string]map[string]string `yaml:"-" json:"-"`
+
 	// One credential profile per provider, keyed by participant id -- the left
 	// half of a binding key.
 	//
@@ -237,6 +244,14 @@ func ParseStepConfig(config map[string]string) (*Config, error) {
 	}
 	cfg.SessionByBinding = sessions
 
+	// Before auth, for the same reason sessions are: ParseProviderAuth refuses
+	// every dashed setting it does not recognise.
+	overrides, rest, err := ParseCredentialOverrides(rest)
+	if err != nil {
+		return nil, err
+	}
+	cfg.CredentialFrom = overrides
+
 	// One credential profile per provider.
 	auth, err := ParseProviderAuth(rest)
 	if err != nil {
@@ -380,6 +395,23 @@ func applyDefaults(cfg *Config) error {
 			return fmt.Errorf(
 				"an action host is configured for %q, which is not a provider or binding in bindingKeys (%s)",
 				key, strings.Join(cfg.BindingKeys, ", "))
+		}
+	}
+	// Both the binding that borrows and the one lent from: a typo in either
+	// silently sends the wrong credential, which reads as the provider
+	// refusing the farmer.
+	for key, byAction := range cfg.CredentialFrom {
+		if !served[key] {
+			return fmt.Errorf(
+				"credentialFrom is configured for %q, which is not a provider or binding in bindingKeys (%s)",
+				key, strings.Join(cfg.BindingKeys, ", "))
+		}
+		for action, from := range byAction {
+			if _, ok := cfg.AuthByProvider[from]; !ok {
+				return fmt.Errorf(
+					"credentialFrom %s=%s names %q, which has no credential profile",
+					action, from, from)
+			}
 		}
 	}
 	for _, key := range sortedKeys(cfg.SessionByBinding) {

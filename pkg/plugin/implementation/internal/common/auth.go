@@ -431,6 +431,52 @@ func parseTokenExtraFields(provider, raw string) (map[string]string, error) {
 	return fields, nil
 }
 
+// ParseCredentialOverrides takes the credentialFrom settings out of the config.
+//
+//	credentialFrom-<bindingKey> = "init=<bindingKey>,confirm=<bindingKey>"
+//
+// A provider whose CAPABILITIES sit behind different logins is already served
+// by a profile per binding key. This is for one whose ACTIONS do: PMFBY files
+// and reads a grievance against its FGMS login, and buys the OTP for that same
+// grievance against a different login entirely, so one capability needs two
+// credentials split by action.
+//
+// It is the credential twin of HostedElsewhere (ADR-0002), which swaps the
+// host and deliberately keeps the credential. This swaps the credential and
+// keeps the host.
+func ParseCredentialOverrides(config map[string]string) (map[string]map[string]string, map[string]string, error) {
+	overrides := map[string]map[string]string{}
+	rest := make(map[string]string, len(config))
+	for key, value := range config {
+		field, bindingKey, dashed := strings.Cut(key, "-")
+		if !dashed || field != "credentialFrom" {
+			rest[key] = value
+			continue
+		}
+		byAction := map[string]string{}
+		for _, pair := range strings.Split(value, ",") {
+			if pair = strings.TrimSpace(pair); pair == "" {
+				continue
+			}
+			action, from, ok := strings.Cut(pair, "=")
+			action, from = strings.TrimSpace(action), strings.TrimSpace(from)
+			if !ok || action == "" || from == "" {
+				return nil, nil, fmt.Errorf(
+					"%s: credentialFrom %q must be action=bindingKey pairs separated by commas",
+					bindingKey, value)
+			}
+			if _, repeated := byAction[action]; repeated {
+				return nil, nil, fmt.Errorf("%s: credentialFrom names %s twice", bindingKey, action)
+			}
+			byAction[action] = from
+		}
+		if len(byAction) > 0 {
+			overrides[bindingKey] = byAction
+		}
+	}
+	return overrides, rest, nil
+}
+
 // providerIDFrom returns the provider half of "<participantId>|<capabilityCode>".
 // A participant id carries dashes and dots but never a pipe.
 func providerIDFrom(bindingKey string) string {

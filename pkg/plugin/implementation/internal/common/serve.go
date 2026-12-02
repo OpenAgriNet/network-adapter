@@ -197,9 +197,17 @@ func (s *Step) serve(ctx *model.StepContext, plan *model.ProviderRecord) error {
 	// behind different logins authenticates each capability as itself. Startup
 	// guarantees a profile per served binding; this guards a record arriving
 	// for an undeclared key.
-	auth, configured := forBindingOK(s.auth, plan.BindingKey)
+	// Normally the binding's own credential. A provider whose ACTIONS sit
+	// behind different logins names the lender per action instead -- PMFBY
+	// buys a grievance OTP against one login and files the grievance against
+	// another. Only the credential moves; the host stays this binding's.
+	credentialKey := plan.BindingKey
+	if lender := forBinding(s.config.CredentialFrom, plan.BindingKey)[action]; lender != "" {
+		credentialKey = lender
+	}
+	auth, configured := forBindingOK(s.auth, credentialKey)
 	if !configured {
-		return fmt.Errorf("no credential is configured for %s", plan.BindingKey)
+		return fmt.Errorf("no credential is configured for %s", credentialKey)
 	}
 
 	// The binding's host, unless another binding serves this action.
