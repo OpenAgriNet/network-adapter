@@ -474,6 +474,13 @@ func ParseCredentialOverrides(config map[string]string) (map[string]map[string]s
 			overrides[bindingKey] = byAction
 		}
 	}
+	// Left nil when nothing is configured, the way the envelope package leaves
+	// HostedElsewhere. An empty map and a nil one behave alike at every read,
+	// but they are not reflect.DeepEqual, and a config test comparing whole
+	// Config values fails on the difference.
+	if len(overrides) == 0 {
+		return nil, rest, nil
+	}
 	return overrides, rest, nil
 }
 
