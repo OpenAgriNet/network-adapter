@@ -67,7 +67,7 @@
                     "en"
                   ],
                   "market": {
-                    "district": "Ahmednagar",
+                    "district": "338",
                     "marketCode": "1649",
                     "marketName": "Newasa APMC",
                     "state": "MH"
@@ -130,7 +130,7 @@
                     "en"
                   ],
                   "market": {
-                    "district": "Ahmednagar",
+                    "district": "338",
                     "marketCode": "1894",
                     "marketName": "Parner APMC",
                     "state": "MH"
@@ -193,7 +193,7 @@
                     "en"
                   ],
                   "market": {
-                    "district": "Ahmednagar",
+                    "district": "338",
                     "marketCode": "1284",
                     "marketName": "Pathardi APMC",
                     "state": "MH"
@@ -264,7 +264,7 @@
                     "en"
                   ],
                   "market": {
-                    "district": "Ahmednagar",
+                    "district": "338",
                     "marketCode": "1634",
                     "marketName": "Rahuri APMC",
                     "state": "MH"
