@@ -84,6 +84,13 @@ func ParseEnvelopes(config map[string]string) (envelope.Parsed, map[string]strin
 	if err != nil {
 		return envelope.Parsed{}, nil, err
 	}
+	// envelope.Parse leaves Envelopes nil when no provider seals anything, and
+	// a follow-up does not need one -- PMFBY sends plain JSON and still makes
+	// a second read. Assigning into a nil map panics at startup, so it is
+	// allocated here rather than depending on some other provider needing it.
+	if len(followUps) > 0 && parsed.Envelopes == nil {
+		parsed.Envelopes = map[string]common.Envelope{}
+	}
 	for provider, s := range followUps {
 		wrapped, err := newFollowUp(provider, *s, parsed.Envelopes[provider])
 		if err != nil {
