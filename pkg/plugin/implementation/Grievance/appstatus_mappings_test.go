@@ -396,6 +396,9 @@ func TestAppStatusSaysPaymentIsClearOnlyWhenTheCheckRan(t *testing.T) {
 		{"the check answers without a flag", `{"LandStatus":"Land Seeding, KYS"}`, 0, nil},
 		{"the check names an income-tax payee", `{"Rsponce":"True","TaxStatus":"Income Tax Payee"}`, 0,
 			[]any{map[string]any{"code": "IncomeTaxPayee", "name": "Income Tax Payee"}}},
+		{"the check reports seeding and eKYC as done", `{"Rsponce":"True","Message":"Beneficiary Status Found",` +
+			`"Not_Landowner":"Land Seeding","NPCI_Seeding_Status":"NPCI Seeded","eKYC_Status":"eKYC Done","NRI":""}`, 0,
+			[]any{map[string]any{"code": "Other", "name": "Land Seeding"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			chatbot := newASChatbot(t)
