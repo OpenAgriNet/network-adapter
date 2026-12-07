@@ -411,6 +411,9 @@ func TestShippedMappingsExtractTheQueryFromThePayload(t *testing.T) {
 	if query["lon"] != 73.7898 {
 		t.Errorf("lon = %v, want 73.7898 taken from coordinates[0]", query["lon"])
 	}
+	if len(query) != 2 {
+		t.Errorf("query = %v, want lat and lon only: get-daily answers empty days when sent a date", query)
+	}
 }
 
 // The shipped mapping's own preconditions, against the published file. This is
