@@ -288,6 +288,10 @@ func TestShippedMappingsServeARealSelect(t *testing.T) {
 			t.Errorf("resourceAttributes carries no %q", required)
 		}
 	}
+	source, _ := attributes["source"].(map[string]any)
+	if source["sourceName"] != "India Meteorological Department" {
+		t.Errorf("sourceName = %v, want India Meteorological Department, the name the chat cites", source["sourceName"])
+	}
 
 	// GeoJSON order, and the provider's own echo of the point: the mapping reads
 	// response.location rather than anything the step resolved.
