@@ -12,6 +12,7 @@ import (
 	"github.com/beckn-one/beckn-onix/pkg/plugin/implementation/internal/common/util"
 	"github.com/beckn-one/beckn-onix/pkg/telemetry"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -47,6 +48,7 @@ func postSealed(ctx context.Context, client *http.Client, provider, what, base, 
 	tracer := otel.Tracer(telemetry.ScopeName, trace.WithInstrumentationVersion(telemetry.ScopeVersion))
 	httpCtx, httpSpan := tracer.Start(attemptCtx, "http "+path)
 	defer httpSpan.End()
+	httpSpan.SetAttributes(util.CallAttributes(ctx, provider, http.MethodPost, endpoint)...)
 
 	req, err := http.NewRequestWithContext(httpCtx, http.MethodPost, endpoint, bytes.NewReader(sealed))
 	if err != nil {
@@ -58,18 +60,23 @@ func postSealed(ctx context.Context, client *http.Client, provider, what, base, 
 		log.Warnf(ctx, "%s could not be reached for %s: %v", provider, what, err)
 		httpSpan.RecordError(err)
 		httpSpan.SetStatus(codes.Error, "transport_error")
+		httpSpan.SetAttributes(util.Outcome(util.OutcomeError, util.TransportErrorType(err))...)
 		return nil, refused(fmt.Errorf("%s did not answer %s", provider, what))
 	}
 	defer resp.Body.Close()
+	httpSpan.SetAttributes(attribute.Int("http.response.status_code", resp.StatusCode))
 	answer, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes))
 	if err != nil {
+		httpSpan.SetAttributes(util.Outcome(util.OutcomeError, util.ErrorTypeNetwork)...)
 		return nil, refused(fmt.Errorf("%s's answer to %s could not be read", provider, what))
 	}
 	log.Infof(ctx, "POST %s -> %s, %d bytes", endpoint, resp.Status, len(answer))
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		log.Warnf(ctx, "%s returned %s for %s", provider, resp.Status, what)
 		httpSpan.SetStatus(codes.Error, resp.Status)
+		httpSpan.SetAttributes(util.Outcome(util.OutcomeError, util.ErrorTypeHTTP)...)
 		return nil, refused(fmt.Errorf("%s returned %s for %s", provider, resp.Status, what))
 	}
+	httpSpan.SetAttributes(util.AnswerOutcome(answer)...)
 	return answer, nil
 }

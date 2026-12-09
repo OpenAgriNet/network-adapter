@@ -17,6 +17,8 @@ import (
 	"github.com/beckn-one/beckn-onix/pkg/log"
 	"github.com/beckn-one/beckn-onix/pkg/model"
 	"github.com/beckn-one/beckn-onix/pkg/plugin/definition"
+	"github.com/beckn-one/beckn-onix/pkg/plugin/implementation/internal/common/util"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Run serves the request when it is this step's capability, and does nothing
@@ -169,6 +171,7 @@ func (s *Step) serve(ctx *model.StepContext, plan *model.ProviderRecord) error {
 			"%s does not serve action %q; it serves %s",
 			plan.BindingKey, action, strings.Join(plan.ServedActions(), ", ")))
 	}
+	ctx.WithContext(util.WithCallLabels(ctx.Context, action, plan.BindingKey))
 
 	beckn, err := decodeBody(ctx.Body)
 	if err != nil {
@@ -279,7 +282,8 @@ func (s *Step) serve(ctx *model.StepContext, plan *model.ProviderRecord) error {
 	// Its message is, so it is stripped of both our credentials and whatever
 	// of the request it quoted back -- a refusal naming the mobile it could
 	// not find is the ordinary shape of one.
-	if cause, err := refusalIn(becknResponse); err != nil {
+	if cause, code, err := refusalIn(becknResponse); err != nil {
+		trace.SpanFromContext(ctx).SetAttributes(append(util.RequestIDs(ctx), util.RefusalOutcome(code)...)...)
 		log.Warnf(ctx, "%s refused the request: %v (provider said: %q)",
 			plan.BindingKey, err, s.redactString(redactSent(cause, upstreamRequest)))
 		return err
@@ -311,7 +315,7 @@ func (s *Step) buildRequest(ctx context.Context, call model.ActionPlan, beckn an
 	if err != nil {
 		return nil, err
 	}
-	if _, err := refusalIn(mapped); err != nil {
+	if _, _, err := refusalIn(mapped); err != nil {
 		return nil, err
 	}
 	if len(mapped) == 0 {
@@ -324,10 +328,10 @@ func (s *Step) buildRequest(ctx context.Context, call model.ActionPlan, beckn an
 // field {status, code, message, path, cause}, or nil if there is none. Status
 // 0 or 400 is a 400 with details.path. cause is the provider's own wording,
 // returned for the log and never sent to the caller.
-func refusalIn(mapped []byte) (string, error) {
+func refusalIn(mapped []byte) (cause, code string, err error) {
 	// Cheap text check first: almost no answer carries the field.
 	if !bytes.Contains(mapped, []byte(`"_error"`)) {
-		return "", nil
+		return "", "", nil
 	}
 	// Only _error is held raw. Decoding the whole document into
 	// map[string]json.RawMessage would copy every other top-level value's
@@ -337,7 +341,7 @@ func refusalIn(mapped []byte) (string, error) {
 	}
 	if json.Unmarshal(mapped, &document) != nil || len(document.Error) == 0 ||
 		string(document.Error) == "null" {
-		return "", nil
+		return "", "", nil
 	}
 	// Decoded separately so a malformed _error is told apart from an absent
 	// one: a single pass would fail whole and read as "no refusal here".
@@ -349,14 +353,14 @@ func refusalIn(mapped []byte) (string, error) {
 		Cause   string `json:"cause"`
 	}
 	if json.Unmarshal(document.Error, &r) != nil || r.Message == "" {
-		return "", errors.New("a mapping refused the call with an unreadable _error; it needs status, code and message")
+		return "", "", errors.New("a mapping refused the call with an unreadable _error; it needs status, code and message")
 	}
 	switch r.Status {
 	case 0, http.StatusBadRequest:
 		// CodedErr drops details, so the path needs SchemaValidationErr.
-		return r.Cause, &model.SchemaValidationErr{Errors: []model.Error{*model.NewCodedErrorWithCause(r.Code, r.Message, r.Path, nil)}}
+		return r.Cause, r.Code, &model.SchemaValidationErr{Errors: []model.Error{*model.NewCodedErrorWithCause(r.Code, r.Message, r.Path, nil)}}
 	default:
-		return r.Cause, model.NewCodedErr(r.Status, r.Code, errors.New(r.Message))
+		return r.Cause, r.Code, model.NewCodedErr(r.Status, r.Code, errors.New(r.Message))
 	}
 }
 

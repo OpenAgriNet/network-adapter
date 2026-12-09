@@ -15,6 +15,7 @@ import (
 	"github.com/beckn-one/beckn-onix/pkg/plugin/implementation/internal/common/util"
 	"github.com/beckn-one/beckn-onix/pkg/telemetry"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -129,18 +130,22 @@ func (s *Step) attempt(ctx context.Context, auth *authenticator, session session
 	tracer := otel.Tracer(telemetry.ScopeName, trace.WithInstrumentationVersion(telemetry.ScopeVersion))
 	httpCtx, httpSpan := tracer.Start(attemptCtx, "http "+call.Path)
 	defer httpSpan.End()
+	httpSpan.SetAttributes(util.CallAttributes(ctx, auth.cfg.Provider, method, requested)...)
 	req = req.WithContext(httpCtx)
 
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		httpSpan.RecordError(err)
 		httpSpan.SetStatus(codes.Error, "transport_error")
+		httpSpan.SetAttributes(util.Outcome(util.OutcomeError, util.TransportErrorType(err))...)
 		return nil, err
 	}
 	defer resp.Body.Close()
+	httpSpan.SetAttributes(attribute.Int("http.response.status_code", resp.StatusCode))
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, s.config.MaxResponseBytes+1))
 	if err != nil {
+		httpSpan.SetAttributes(util.Outcome(util.OutcomeError, util.ErrorTypeNetwork)...)
 		return nil, fmt.Errorf("could not read the response: %w", err)
 	}
 	log.Infof(ctx, "%s %s -> %s, %d bytes", method, requested, resp.Status, len(body))
@@ -151,6 +156,7 @@ func (s *Step) attempt(ctx context.Context, auth *authenticator, session session
 	if auth.cfg.isAnswer(resp.StatusCode) {
 		log.Infof(ctx, "provider %s answered %s for %s %s; configured as an answer, so it is mapped",
 			auth.cfg.Provider, resp.Status, method, requested)
+		httpSpan.SetAttributes(util.Outcome(util.OutcomeSuccess, "")...)
 		return body, nil
 	}
 	// Any 2xx, not 200 alone: 202, 204 and 201 are all legitimate answers. 3xx
@@ -165,6 +171,7 @@ func (s *Step) attempt(ctx context.Context, auth *authenticator, session session
 		log.Warnf(ctx, "provider returned %s for %s %s: %s",
 			resp.Status, method, requested, s.explainRedacted(body))
 		httpSpan.SetStatus(codes.Error, resp.Status)
+		httpSpan.SetAttributes(util.Outcome(util.OutcomeError, util.ErrorTypeHTTP)...)
 
 		// A held token the provider has stopped accepting is dropped, so the
 		// next call exchanges a fresh one.
@@ -186,5 +193,6 @@ func (s *Step) attempt(ctx context.Context, auth *authenticator, session session
 		}
 		return nil, err
 	}
+	httpSpan.SetAttributes(util.AnswerOutcome(body)...)
 	return body, nil
 }
