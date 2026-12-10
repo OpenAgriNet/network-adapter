@@ -74,3 +74,14 @@ func TestASealedCallSpanMarksAnErrorStatus(t *testing.T) {
 			got["outcome"].AsString(), got["error.type"].AsString())
 	}
 }
+
+func TestASealedCallSpanCarriesWhatWasSentAndAnswered(t *testing.T) {
+	got := postAndRecord(t, http.StatusOK, `{"d":{"output":"x"}}`)
+
+	if got["http.request.body"].AsString() != `{}` {
+		t.Errorf("http.request.body = %q, want the sealed body sent", got["http.request.body"].AsString())
+	}
+	if got["http.response.body"].AsString() != `{"d":{"output":"x"}}` {
+		t.Errorf("http.response.body = %q, want the provider's answer", got["http.response.body"].AsString())
+	}
+}

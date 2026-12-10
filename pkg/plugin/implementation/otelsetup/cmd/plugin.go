@@ -101,6 +101,15 @@ func (m metricsProvider) New(ctx context.Context, config map[string]string) (*te
 		telemetry.SetNetworkMetricsConfig("", v)
 	}
 
+	// How much of each provider call's request and response goes on its span.
+	if v, ok := config["spanBodyBytes"]; ok && v != "" {
+		if limit, err := strconv.Atoi(v); err != nil || limit < 0 {
+			log.Warnf(ctx, "Invalid spanBodyBytes value '%s', keeping %d", v, telemetry.SpanBodyBytes())
+		} else {
+			telemetry.SetSpanBodyBytes(limit)
+		}
+	}
+
 	log.Debugf(ctx, "Telemetry config mapped: %+v", telemetryConfig)
 	provider, err := m.impl.New(ctx, telemetryConfig)
 	if err != nil {
