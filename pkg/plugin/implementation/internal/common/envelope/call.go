@@ -49,6 +49,7 @@ func postSealed(ctx context.Context, client *http.Client, provider, what, base, 
 	httpCtx, httpSpan := tracer.Start(attemptCtx, "http "+path)
 	defer httpSpan.End()
 	httpSpan.SetAttributes(util.CallAttributes(ctx, provider, http.MethodPost, endpoint)...)
+	httpSpan.SetAttributes(util.BodyAttribute("http.request.body", sealed)...)
 
 	req, err := http.NewRequestWithContext(httpCtx, http.MethodPost, endpoint, bytes.NewReader(sealed))
 	if err != nil {
@@ -70,6 +71,7 @@ func postSealed(ctx context.Context, client *http.Client, provider, what, base, 
 		httpSpan.SetAttributes(util.Outcome(util.OutcomeError, util.ErrorTypeNetwork)...)
 		return nil, refused(fmt.Errorf("%s's answer to %s could not be read", provider, what))
 	}
+	httpSpan.SetAttributes(util.BodyAttribute("http.response.body", answer)...)
 	log.Infof(ctx, "POST %s -> %s, %d bytes", endpoint, resp.Status, len(answer))
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		log.Warnf(ctx, "%s returned %s for %s", provider, resp.Status, what)

@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 
 	"github.com/beckn-one/beckn-onix/pkg/model"
+	"github.com/beckn-one/beckn-onix/pkg/telemetry"
 	"go.opentelemetry.io/otel/attribute"
 )
 
@@ -101,4 +103,19 @@ func RefusalOutcome(code string) []attribute.KeyValue {
 		return Outcome(OutcomeRejected, code)
 	}
 	return Outcome(OutcomeError, code)
+}
+
+// BodyAttribute puts a call's body on its span, cut to the configured size so
+// one large answer cannot bloat the trace. None when empty or turned off.
+func BodyAttribute(key string, body []byte) []attribute.KeyValue {
+	limit := telemetry.SpanBodyBytes()
+	if limit <= 0 || len(body) == 0 {
+		return nil
+	}
+	if len(body) <= limit {
+		return []attribute.KeyValue{attribute.String(key, string(body))}
+	}
+	cut := strings.ToValidUTF8(string(body[:limit]), "")
+	return []attribute.KeyValue{attribute.String(key,
+		fmt.Sprintf("%s ...[cut, %d more bytes]", cut, len(body)-limit))}
 }

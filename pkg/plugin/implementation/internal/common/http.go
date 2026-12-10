@@ -131,6 +131,9 @@ func (s *Step) attempt(ctx context.Context, auth *authenticator, session session
 	httpCtx, httpSpan := tracer.Start(attemptCtx, "http "+call.Path)
 	defer httpSpan.End()
 	httpSpan.SetAttributes(util.CallAttributes(ctx, auth.cfg.Provider, method, requested)...)
+	if sending != nil {
+		httpSpan.SetAttributes(util.BodyAttribute("http.request.body", []byte(s.redactString(string(mapped))))...)
+	}
 	req = req.WithContext(httpCtx)
 
 	resp, err := s.httpClient.Do(req)
@@ -148,6 +151,7 @@ func (s *Step) attempt(ctx context.Context, auth *authenticator, session session
 		httpSpan.SetAttributes(util.Outcome(util.OutcomeError, util.ErrorTypeNetwork)...)
 		return nil, fmt.Errorf("could not read the response: %w", err)
 	}
+	httpSpan.SetAttributes(util.BodyAttribute("http.response.body", []byte(s.redactString(string(body))))...)
 	log.Infof(ctx, "%s %s -> %s, %d bytes", method, requested, resp.Status, len(body))
 	if int64(len(body)) > s.config.MaxResponseBytes {
 		// Asking again will not make the answer smaller.
