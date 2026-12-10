@@ -31,7 +31,9 @@ RUN chmod +x install/build-plugins.sh && \
     ./install/build-plugins.sh
 
 # Create minimal runtime image
-FROM cgr.dev/chainguard/wolfi-base:latest
+# Pinned to ca-certificates-bundle 20261020: later builds drop the emSign root
+# that Mausamgram's certificate chains to, so its calls fail TLS.
+FROM cgr.dev/chainguard/wolfi-base@sha256:37b0731176b66bf79b928f00b7f0c650d18c633a862ac6b131eef58d2072e709
 
 # Force a fresh apk index so a CVE patched upstream (e.g. zlib) lands even
 # when the :latest base layer itself is stale in the local/CI docker cache.
