@@ -3,9 +3,12 @@ package telemetry
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -173,4 +176,53 @@ func TestNewTestProviderWithLogs_ShutdownResetsFlag(t *testing.T) {
 
 	require.NoError(t, provider.Shutdown(ctx))
 	assert.False(t, LogsEnabled(), "LogsEnabled should be false after provider shutdown")
+}
+
+func TestAuditBodyBytesDefaultsTo16KB(t *testing.T) {
+	assert.Equal(t, 16384, AuditBodyBytes())
+}
+
+func emitOneAudit(t *testing.T, body []byte) (string, string) {
+	t.Helper()
+	ctx := context.Background()
+	provider, exporter, err := NewTestProviderWithLogs(ctx)
+	require.NoError(t, err)
+	defer provider.Shutdown(ctx)
+
+	EmitAuditLogs(ctx, body, nil)
+
+	records := exporter.Records()
+	require.Len(t, records, 1)
+	var checkSum string
+	records[0].WalkAttributes(func(kv attribute.KeyValue) bool {
+		if kv.Key == "checkSum" {
+			checkSum = kv.Value.AsString()
+		}
+		return true
+	})
+	return records[0].Body().AsString(), checkSum
+}
+
+func TestEmitAuditLogs_CutsALargeBodyButChecksumsAllOfIt(t *testing.T) {
+	previous := AuditBodyBytes()
+	t.Cleanup(func() { SetAuditBodyBytes(previous) })
+	SetAuditBodyBytes(10)
+	body := []byte(`{"message":"` + strings.Repeat("x", 100) + `"}`)
+
+	got, checkSum := emitOneAudit(t, body)
+
+	assert.Equal(t, `{"message" ...[cut, 104 more bytes]`, got)
+	full := sha256.Sum256(body)
+	assert.Equal(t, hex.EncodeToString(full[:]), checkSum)
+}
+
+func TestEmitAuditLogs_KeepsTheWholeBodyWhenTheLimitIsZero(t *testing.T) {
+	previous := AuditBodyBytes()
+	t.Cleanup(func() { SetAuditBodyBytes(previous) })
+	SetAuditBodyBytes(0)
+	body := []byte(`{"message":"` + strings.Repeat("x", 100) + `"}`)
+
+	got, _ := emitOneAudit(t, body)
+
+	assert.Equal(t, string(body), got)
 }

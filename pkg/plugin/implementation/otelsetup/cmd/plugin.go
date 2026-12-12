@@ -101,14 +101,10 @@ func (m metricsProvider) New(ctx context.Context, config map[string]string) (*te
 		telemetry.SetNetworkMetricsConfig("", v)
 	}
 
-	// How much of each provider call's request and response goes on its span.
-	if v, ok := config["spanBodyBytes"]; ok && v != "" {
-		if limit, err := strconv.Atoi(v); err != nil || limit < 0 {
-			log.Warnf(ctx, "Invalid spanBodyBytes value '%s', keeping %d", v, telemetry.SpanBodyBytes())
-		} else {
-			telemetry.SetSpanBodyBytes(limit)
-		}
-	}
+	// How much of each provider call's bodies goes on its span, and of each
+	// Beckn body into its audit record.
+	applyBodyLimit(ctx, config, "spanBodyBytes", telemetry.SpanBodyBytes, telemetry.SetSpanBodyBytes)
+	applyBodyLimit(ctx, config, "auditBodyBytes", telemetry.AuditBodyBytes, telemetry.SetAuditBodyBytes)
 
 	log.Debugf(ctx, "Telemetry config mapped: %+v", telemetryConfig)
 	provider, err := m.impl.New(ctx, telemetryConfig)
@@ -167,4 +163,18 @@ func parseCacheTTL(s string) int64 {
 		return 3600
 	}
 	return v
+}
+
+// applyBodyLimit sets a body size limit from config, keeping the current one if the value is not a whole number.
+func applyBodyLimit(ctx context.Context, config map[string]string, key string, current func() int, set func(int)) {
+	v, ok := config[key]
+	if !ok || v == "" {
+		return
+	}
+	limit, err := strconv.Atoi(v)
+	if err != nil || limit < 0 {
+		log.Warnf(ctx, "Invalid %s value '%s', keeping %d", key, v, current())
+		return
+	}
+	set(limit)
 }
