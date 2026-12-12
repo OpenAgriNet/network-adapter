@@ -477,3 +477,20 @@ func TestMetricsProviderNew_SpanBodyBytes(t *testing.T) {
 		}
 	}
 }
+
+func TestMetricsProviderNew_AuditBodyBytes(t *testing.T) {
+	previous := telemetry.AuditBodyBytes()
+	t.Cleanup(func() { telemetry.SetAuditBodyBytes(previous) })
+
+	for raw, want := range map[string]int{"4096": 4096, "0": 0, "-1": previous, "lots": previous} {
+		telemetry.SetAuditBodyBytes(previous)
+		provider, cleanup, err := metricsProvider{}.New(context.Background(),
+			map[string]string{"enableMetrics": "false", "auditBodyBytes": raw})
+		require.NoError(t, err)
+		require.NotNil(t, provider)
+		assert.Equal(t, want, telemetry.AuditBodyBytes(), "auditBodyBytes %q", raw)
+		if cleanup != nil {
+			_ = cleanup()
+		}
+	}
+}

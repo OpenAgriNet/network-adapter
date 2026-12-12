@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
 	"strings"
 
@@ -112,10 +111,5 @@ func BodyAttribute(key string, body []byte) []attribute.KeyValue {
 	if limit <= 0 || len(body) == 0 {
 		return nil
 	}
-	if len(body) <= limit {
-		return []attribute.KeyValue{attribute.String(key, string(body))}
-	}
-	cut := strings.ToValidUTF8(string(body[:limit]), "")
-	return []attribute.KeyValue{attribute.String(key,
-		fmt.Sprintf("%s ...[cut, %d more bytes]", cut, len(body)-limit))}
+	return []attribute.KeyValue{attribute.String(key, telemetry.CutToSize(string(body), limit))}
 }

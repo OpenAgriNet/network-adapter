@@ -36,7 +36,7 @@ func EmitAuditLogs(ctx context.Context, body []byte, header http.Header, attrs .
 	auditBody := ProcessAuditPayload(ctx, body)
 	auditlog := provider.Logger(auditLoggerName)
 	record := log.Record{}
-	record.SetBody(attribute.StringValue(string(auditBody)))
+	record.SetBody(attribute.StringValue(auditBodyToKeep(auditBody)))
 	record.SetTimestamp(time.Now())
 	record.SetObservedTimestamp(time.Now())
 	record.SetSeverity(log.SeverityInfo)
@@ -76,4 +76,12 @@ func EmitAuditLogs(ctx context.Context, body []byte, header http.Header, attrs .
 	}
 
 	auditlog.Emit(ctx, record)
+}
+
+// auditBodyToKeep cuts the body to the configured size; the checksum still covers all of it.
+func auditBodyToKeep(body []byte) string {
+	if limit := AuditBodyBytes(); limit > 0 {
+		return CutToSize(string(body), limit)
+	}
+	return string(body)
 }
