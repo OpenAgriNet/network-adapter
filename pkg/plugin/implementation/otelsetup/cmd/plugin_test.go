@@ -494,3 +494,11 @@ func TestMetricsProviderNew_AuditBodyBytes(t *testing.T) {
 		}
 	}
 }
+
+func TestParseBatchSize(t *testing.T) {
+	for raw, want := range map[string]int{"64": 64, "": 0, "0": 0, "-5": 0, "lots": 0} {
+		got := parseBatchSize(context.Background(), map[string]string{"traceBatchSize": raw}, "traceBatchSize")
+		assert.Equal(t, want, got, "traceBatchSize %q", raw)
+	}
+	assert.Equal(t, 0, parseBatchSize(context.Background(), map[string]string{}, "traceBatchSize"))
+}
