@@ -2,6 +2,7 @@
 
 **Status:** Proposed | Accepted | Superseded by ADR-NNNN
 **Date:** YYYY-MM-DD
+**Issues:** owner/repo#N
 
 ## Context
 
@@ -15,7 +16,7 @@ complies with it.
 ## Alternatives considered
 
 What was rejected, and the specific property that disqualified it. "It was
-worse" is not a reason; "it resolves columns by reflection at runtime" is.
+worse" is not a reason; "it exposes an unsigned endpoint" is.
 
 ## Consequences
 

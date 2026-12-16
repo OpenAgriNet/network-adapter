@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"path"
 	"slices"
 	"strings"
 
@@ -24,6 +26,18 @@ import (
 // recognises its own work, so adding a provider is one config entry rather than
 // a routing-table change.
 func (s *Step) Run(ctx *model.StepContext) error {
+	// An earlier step already routed this. The binding would still match, so
+	// without this we would call the upstream for an answer about to be discarded.
+	if ctx.Route != nil {
+		return nil
+	}
+
+	// Is this ours to answer at all? Asked BEFORE the binding -- see routeElsewhere.
+	routed, err := s.routeElsewhere(ctx)
+	if err != nil || routed {
+		return err
+	}
+
 	binding, err := s.bindingFor(ctx.Body)
 	if errors.Is(err, errNoBinding) {
 		return nil
@@ -181,14 +195,40 @@ func (s *Step) serve(ctx *model.StepContext, plan *model.ProviderRecord) error {
 	// Resolved from the binding key, so a step serving several providers
 	// authenticates each as itself. Startup guarantees a profile per served
 	// provider; this guards a record arriving for an undeclared key.
-	auth, configured := s.auth[providerIDFrom(plan.BindingKey)]
+	provider := providerIDFrom(plan.BindingKey)
+	auth, configured := s.auth[provider]
 	if !configured {
 		return fmt.Errorf("no credential is configured for %s", plan.BindingKey)
 	}
 
-	upstreamResponse, err := s.call(ctx, auth, plan.BaseURL, call, upstreamRequest)
+	// The binding's host, unless another binding serves this action.
+	// auth stays the originating provider's credential, not the host's.
+	base := plan.BaseURL
+	if key := forBinding(s.config.HostedElsewhere, plan.BindingKey)[action]; key != "" {
+		if base, err = HostOf(ctx, s.registry, key); err != nil {
+			return err
+		}
+	}
+
+	// The provider's envelope, if any: seal once before the retry loop, open
+	// once after it.
+	var open Opener
+	if envelope := forBinding(s.config.Envelopes, plan.BindingKey); envelope != nil {
+		exchange := Exchange{Action: action, Beckn: beckn, Plan: plan, Registry: s.registry}
+		if upstreamRequest, open, err = envelope.Seal(ctx, exchange, upstreamRequest); err != nil {
+			return err
+		}
+	}
+
+	upstreamResponse, err := s.call(ctx, auth, base, call, upstreamRequest)
 	if err != nil {
 		return err
+	}
+
+	if open != nil {
+		if upstreamResponse, err = open(ctx, upstreamResponse); err != nil {
+			return err
+		}
 	}
 
 	answer, err := decodeBody(upstreamResponse)
@@ -311,4 +351,145 @@ func decodeBody(body []byte) (any, error) {
 		return nil, fmt.Errorf("could not read JSON: %w", err)
 	}
 	return decoded, nil
+}
+
+// forBinding is the setting for bindingKey: its own, else its provider's.
+func forBinding[T any](byKey map[string]T, bindingKey string) T {
+	if v, ok := byKey[bindingKey]; ok {
+		return v
+	}
+	return byKey[providerIDFrom(bindingKey)]
+}
+
+// routeElsewhere sends a request addressed to another network to that network.
+// Before the binding check: a binding key names the upstream, not the network.
+// See docs/adr/0004-sending-a-request-to-another-network.md
+func (s *Step) routeElsewhere(ctx *model.StepContext) (bool, error) {
+	becknContext, err := becknContextOf(ctx.Body)
+	if err != nil {
+		return false, err
+	}
+
+	// Refused rather than assumed. Guessing "ours" is what answers another
+	// network's request with our data.
+	receiver := contextValue(becknContext, "bpp_id", "bppId", "receiverId")
+	if receiver == "" {
+		return false, model.NewBadReqErr("", fmt.Errorf(
+			"the request names no receiver, so there is nothing to decide by: "+
+				"set context.receiverId to the participant that should answer"))
+	}
+
+	if ctx.OwnSubscriberID == "" {
+		return false, fmt.Errorf(
+			"the request is addressed to %s, but this module has no subscriberId to compare it against",
+			receiver)
+	}
+	if strings.EqualFold(receiver, ctx.OwnSubscriberID) {
+		return false, nil // ours: carry on into the binding check
+	}
+
+	if err := s.agreedToReadFrom(ctx, receiver); err != nil {
+		return false, err
+	}
+
+	target, err := destinationOf(becknContext, receiver, ctx.OwnSubscriberID)
+	if err != nil {
+		return false, err
+	}
+
+	// The network signs, not the participant the request names. Without this
+	// sign would look up the other network's keyset and fail.
+	ctx.SubID = ctx.OwnSubscriberID
+	ctx.Route = &model.Route{TargetType: "url", URL: target}
+
+	log.Infof(ctx, "%s is not %s; sending it to %s", receiver, ctx.OwnSubscriberID, target)
+	return true, nil
+}
+
+// agreedToReadFrom refuses a receiver we did not admit as a source. Without it
+// a field in the request decides where a signed call of ours goes.
+func (s *Step) agreedToReadFrom(ctx *model.StepContext, receiver string) error {
+	if s.networks == nil {
+		return fmt.Errorf(
+			"the request is for %s, but this registry cannot list the networks we admitted",
+			receiver)
+	}
+
+	admitted, err := s.networks.AdmittedNetworks(ctx)
+	if err != nil {
+		return fmt.Errorf("could not check whether %s is a network we admitted: %w", receiver, err)
+	}
+
+	for _, network := range admitted {
+		if !strings.EqualFold(network.ID, receiver) {
+			continue
+		}
+		if !network.IsSource() {
+			return model.NewBadReqErr("", fmt.Errorf(
+				"we agreed %v with %s, which does not include reading from them",
+				network.Directions(), receiver))
+		}
+		log.Infof(ctx, "%s is admitted, agreed %v; forwarding", receiver, network.Directions())
+		return nil
+	}
+
+	return model.NewNotFoundErr("", fmt.Errorf(
+		"%s is not a network we admitted, so this is not ours to send on", receiver))
+}
+
+// destinationOf builds the URL a request for another participant is sent to.
+// The address is context.bppUri, so the caller names where we send it.
+func destinationOf(becknContext map[string]any, receiver, us string) (*url.URL, error) {
+	raw := contextValue(becknContext, "bpp_uri", "bppUri", "receiverUri")
+	if raw == "" {
+		return nil, model.NewBadReqErr("", fmt.Errorf(
+			"the request is for %s rather than %s, but names no context.bppUri, "+
+				"so there is no address to send it to", receiver, us))
+	}
+
+	target, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || target.Host == "" {
+		return nil, model.NewBadReqErr("SCH_INVALID_FORMAT", fmt.Errorf(
+			"context.bppUri %q is not a URL this request can be sent to", raw))
+	}
+
+	// The proxy replaces the request URL outright, so a bare bppUri would
+	// arrive at the other network's mount with no action left on it.
+	action := contextValue(becknContext, "action")
+	if action == "" {
+		return nil, model.NewBadReqErr("", fmt.Errorf(
+			"the request is for %s rather than %s, but names no context.action, "+
+				"so there is no endpoint to send it to", receiver, us))
+	}
+	if target.Path == "" {
+		target.Path = "/"
+	}
+	target.Path = path.Join(target.Path, action)
+	return target, nil
+}
+
+// becknContextOf reads the request's Beckn context. An unreadable body is reported
+// as that, not as "names no receiver" -- this is the first step to see it.
+func becknContextOf(body []byte) (map[string]any, error) {
+	var payload struct {
+		Context map[string]any `json:"context"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, model.NewBadReqErr("SCH_INVALID_FORMAT",
+			fmt.Errorf("payload could not be read: %w", err))
+	}
+	return payload.Context, nil
+}
+
+// contextValue reads the first of the named context fields carrying a value,
+// snake_case then camelCase then Beckn v2, the order the adapter uses.
+func contextValue(becknContext map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if value, ok := becknContext[key].(string); ok {
+			if trimmed := strings.TrimSpace(value); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return ""
 }
