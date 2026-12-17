@@ -1,4 +1,4 @@
-# ADR-0003 — Input validation lives in the capability packs, not the mappings
+# ADR-0011 — Input validation lives in the capability packs, not the mappings
 
 **Status:** Accepted
 **Date:** 2026-10-23

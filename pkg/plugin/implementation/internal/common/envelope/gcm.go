@@ -22,7 +22,7 @@ import (
 const minNonceSize = 12
 
 // gcmCodec is AES-GCM under a fixed key and nonce: base64(ciphertext||tag).
-// A fixed nonce breaks GCM; TLS is the only protection (ADR-0001).
+// A fixed nonce breaks GCM; TLS is the only protection (ADR-0009).
 type gcmCodec struct {
 	provider                   string
 	keyEnv, nonceEnv, tokenEnv string

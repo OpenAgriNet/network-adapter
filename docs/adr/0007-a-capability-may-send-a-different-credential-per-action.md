@@ -20,7 +20,7 @@ never file one: every OTP call was refused before it reached a farmer-visible
 step. Configured as NIC, filing and reading would break instead. One capability,
 and no way to say that two of its four actions authenticate differently.
 
-`HostedElsewhere` (ADR-0002) looks like the answer and is not. It swaps the
+`HostedElsewhere` (ADR-0010) looks like the answer and is not. It swaps the
 *host* for an action and deliberately keeps the originating credential, which
 is the opposite of what is needed here.
 

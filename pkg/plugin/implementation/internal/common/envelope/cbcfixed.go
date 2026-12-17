@@ -25,7 +25,7 @@ const aesKeyBytes = 32
 // The IV is whatever the provider says it is, so it is configuration rather
 // than a constant: envelopeIvEnv when the provider issues one, and the key's
 // own first block when it does not. KCC states the cipher and not the IV rule,
-// so this is the knob that settles it without a rebuild (ADR-0001).
+// so this is the knob that settles it without a rebuild (ADR-0009).
 type cbcFixedCodec struct {
 	provider      string
 	keyEnv        string

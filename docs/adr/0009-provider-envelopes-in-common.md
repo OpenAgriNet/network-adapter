@@ -1,4 +1,4 @@
-# ADR-0001 — Provider envelopes live in common, with capability hooks
+# ADR-0009 — Provider envelopes live in common, with capability hooks
 
 **Status:** Accepted
 **Date:** 2026-10-23

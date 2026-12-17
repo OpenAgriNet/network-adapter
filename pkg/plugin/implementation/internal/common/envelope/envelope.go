@@ -1,5 +1,5 @@
 // Package envelope encrypts a provider's bodies, verifies a challenge before
-// the call and makes follow-up reads, so mappings stay plain JSON (ADR-0001).
+// the call and makes follow-up reads, so mappings stay plain JSON (ADR-0009).
 package envelope
 
 import (

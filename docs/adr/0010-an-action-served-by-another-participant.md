@@ -1,4 +1,4 @@
-# ADR-0002 — An action served by another binding is named by its binding key
+# ADR-0010 — An action served by another binding is named by its binding key
 
 **Status:** Accepted
 **Date:** 2026-10-23 (revised 2026-10-26: one PM-KISAN participant)

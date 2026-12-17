@@ -73,7 +73,7 @@ type ExtendedSchemaConfig struct {
 	AllowedDomains  []string // whitelist (empty = all allowed)
 	LocalSchemaPath string   // when non-empty, preload schemas from this directory; network is fallback
 	// ContextRewrites change where a pack is fetched from, never the
-	// payload's @context; the first matching prefix wins (ADR-0003).
+	// payload's @context; the first matching prefix wins (ADR-0011).
 	ContextRewrites []ContextRewrite
 }
 

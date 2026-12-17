@@ -11,7 +11,7 @@ request: |
     }
   )
 
-# Known refusal: 400, else 502 (ADR-0004). Success adds case.ticketNo and filedOn (IST).
+# Known refusal: 400, else 502 (ADR-0012). Success adds case.ticketNo and filedOn (IST).
 response: |
   $exists(_status)
   ? {}

@@ -38,7 +38,7 @@ import (
 type Prerequisites map[string]func(context.Context, any) (map[string]any, error)
 
 // Envelope seals a provider's request once, before the retry loop, and
-// returns the opener for its answer (ADR-0001).
+// returns the opener for its answer (ADR-0009).
 type Envelope interface {
 	Seal(ctx context.Context, exchange Exchange, mapped []byte) (sealed []byte, open Opener, err error)
 }
@@ -84,7 +84,7 @@ type Config struct {
 	Envelopes map[string]Envelope `yaml:"-" json:"-"`
 
 	// HostedElsewhere: binding key or participant id -> action -> binding key
-	// whose host serves it (ADR-0002).
+	// whose host serves it (ADR-0010).
 	HostedElsewhere map[string]map[string]string `yaml:"-" json:"-"`
 
 	// CredentialFrom: binding key -> action -> binding key whose credential

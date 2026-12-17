@@ -107,7 +107,7 @@ func (v *schemav2Validator) extractSchemaErrors(err error, schemaErrors *[]model
 }
 
 // Keeps the reason and drops the schema and the caller's value that kin-openapi
-// appends, which can carry PII (ADR-0003).
+// appends, which can carry PII (ADR-0011).
 func withoutDetails(message string) string {
 	for _, marker := range []string{"\nSchema:", "\nValue:"} {
 		if i := strings.Index(message, marker); i >= 0 {

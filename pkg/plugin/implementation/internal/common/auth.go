@@ -441,7 +441,7 @@ func parseTokenExtraFields(provider, raw string) (map[string]string, error) {
 // grievance against a different login entirely, so one capability needs two
 // credentials split by action.
 //
-// It is the credential twin of HostedElsewhere (ADR-0002), which swaps the
+// It is the credential twin of HostedElsewhere (ADR-0010), which swaps the
 // host and deliberately keeps the credential. This swaps the credential and
 // keeps the host.
 func ParseCredentialOverrides(config map[string]string) (map[string]map[string]string, map[string]string, error) {

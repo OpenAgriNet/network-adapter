@@ -232,7 +232,7 @@ modules:
             # one-line change.
             extendedSchema_allowedDomains: "raw.githubusercontent.com,schema.beckn.io,schema.nfh.global"
 
-            # Fetch api-schemas/ from the branch until the published URL serves it (ADR-0003).
+            # Fetch api-schemas/ from the branch until the published URL serves it (ADR-0011).
             extendedSchema_contextRewrite: "https://openagrinet.github.io/network-specs/api-schemas/|https://raw.githubusercontent.com/OpenAgriNet/network-specs/api-schema-packs-v0.1/api-schemas/"
 
             extendedSchema_cacheTTL: "86400"        # 24h
@@ -542,7 +542,7 @@ modules:
                 authScheme: none
 
               # Grievance: encrypted bodies; the OTP on the SchemeApplication
-              # binding's host (ADR-0001, ADR-0002).
+              # binding's host (ADR-0009, ADR-0010).
               "pmkisan|openagrinet:Grievance":
                 envelope: aesGcm
                 envelopeKeyEnv: PMKISAN_GRIEVANCE_KEY

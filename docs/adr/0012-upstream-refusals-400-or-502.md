@@ -1,4 +1,4 @@
-# ADR-0004 — An upstream refusal is a 400 when its reason is known, else a 502
+# ADR-0012 — An upstream refusal is a 400 when its reason is known, else a 502
 
 **Status:** Accepted
 **Date:** 2026-10-23
