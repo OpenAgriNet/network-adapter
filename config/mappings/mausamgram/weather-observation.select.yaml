@@ -398,7 +398,7 @@ response: |
                     "subjectCategories": ["Weather"],
                     "source": {
                       "sourceId": "mausamgram",
-                      "sourceName": "IMD Mausamgram NWP",
+                      "sourceName": "India Meteorological Department",
                       "sourceUri": "https://mausamgram.imd.gov.in/"
                     },
                     /* The same point on every resource: one call answers one

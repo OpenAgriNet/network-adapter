@@ -52,7 +52,7 @@ const asInitRequest = `{
       },
       "resources": [{ "id": "res:pmkisan:application-status", "quantity": { "count": 1 } }],
       "commitmentAttributes": {
-        "@context": "https://openagrinet.github.io/network-specs/api-schemas/SchemeApplication/v0.1/context.jsonld",
+        "@context": "https://openagrinet.github.io/network-specs/api-schemas/SchemeApplication/v0.2/context.jsonld",
         "@type": "openagrinet:SchemeApplication",
         "informationMode": "OnDemand",
         "scheme": { "code": "PM-KISAN", "name": "Pradhan Mantri Kisan Samman Nidhi" },
@@ -80,7 +80,7 @@ const asStatusRequest = `{
       },
       "resources": [{ "id": "res:pmkisan:application-status", "quantity": { "count": 1 } }],
       "commitmentAttributes": {
-        "@context": "https://openagrinet.github.io/network-specs/api-schemas/SchemeApplication/v0.1/context.jsonld",
+        "@context": "https://openagrinet.github.io/network-specs/api-schemas/SchemeApplication/v0.2/context.jsonld",
         "@type": "openagrinet:SchemeApplication",
         "informationMode": "OnDemand",
         "scheme": { "code": "PM-KISAN", "name": "Pradhan Mantri Kisan Samman Nidhi" },
@@ -215,6 +215,10 @@ func runAppStatus(t *testing.T, chatbot *asChatbot, request string) ([]byte, err
 		"envelopeResponsePaths-pmkisan|openagrinet:SchemeApplication": "d.output,output",
 		"otpVerifyPath-pmkisan|openagrinet:SchemeApplication":         "/ChatbotOTPVerified",
 		"otpVerifyActions-pmkisan|openagrinet:SchemeApplication":      "status",
+		"otpVerifyBodyFields-pmkisan|openagrinet:SchemeApplication":   "Types, Values, OTP",
+		"otpVerifyIdentityFrom-pmkisan|openagrinet:SchemeApplication": "enrolmentId=Ben_id, applicant.mobile=Mobile",
+		"otpVerifyOtpFrom-pmkisan|openagrinet:SchemeApplication":      "challenge.response.value",
+		"otpVerifyMethodFrom-pmkisan|openagrinet:SchemeApplication":   "challenge.response.method=OTP",
 		"followUpPath-pmkisan|openagrinet:SchemeApplication":          "/ChatbotBeneficiaryStatus",
 		"followUpField-pmkisan|openagrinet:SchemeApplication":         "_beneficiaryStatus",
 		"followUpActions-pmkisan|openagrinet:SchemeApplication":       "status",
@@ -223,7 +227,7 @@ func runAppStatus(t *testing.T, chatbot *asChatbot, request string) ([]byte, err
 		t.Fatalf("ParseEnvelopes() = %v", err)
 	}
 
-	step, closeStep, err := Grievance.New(context.Background(), registry, mapper, &Grievance.Config{
+	step, closeStep, err := Grievance.New(context.Background(), nil, registry, mapper, &Grievance.Config{
 		BindingKeys:      []string{asBindingKey},
 		ProviderIDAt:     "message.contract.commitments[].offer.provider.id",
 		CapabilityCodeAt: "message.contract.commitments[].commitmentAttributes.@type",
@@ -349,7 +353,7 @@ func TestAppStatusReadsTheRecordAndWhatIsBlockingPayment(t *testing.T) {
 
 	attributes := asAttributes(t, body)
 	want := map[string]any{
-		"@context":        "https://openagrinet.github.io/network-specs/api-schemas/SchemeApplication/v0.1/context.jsonld",
+		"@context":        "https://openagrinet.github.io/network-specs/api-schemas/SchemeApplication/v0.2/context.jsonld",
 		"@type":           "openagrinet:SchemeApplication",
 		"informationMode": "OnDemand",
 		"scheme":          map[string]any{"code": "PM-KISAN", "name": "Pradhan Mantri Kisan Samman Nidhi"},
@@ -392,6 +396,9 @@ func TestAppStatusSaysPaymentIsClearOnlyWhenTheCheckRan(t *testing.T) {
 		{"the check answers without a flag", `{"LandStatus":"Land Seeding, KYS"}`, 0, nil},
 		{"the check names an income-tax payee", `{"Rsponce":"True","TaxStatus":"Income Tax Payee"}`, 0,
 			[]any{map[string]any{"code": "IncomeTaxPayee", "name": "Income Tax Payee"}}},
+		{"the check reports seeding and eKYC as done", `{"Rsponce":"True","Message":"Beneficiary Status Found",` +
+			`"Not_Landowner":"Land Seeding","NPCI_Seeding_Status":"NPCI Seeded","eKYC_Status":"eKYC Done","NRI":""}`, 0,
+			[]any{map[string]any{"code": "Other", "name": "Land Seeding"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			chatbot := newASChatbot(t)

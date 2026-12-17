@@ -145,7 +145,7 @@ func TestShippedMappingsServeARealSelect(t *testing.T) {
 		},
 	}}
 
-	step, closeStep, err := WeatherObservation.New(context.Background(), registry, mapper,
+	step, closeStep, err := WeatherObservation.New(context.Background(), nil, registry, mapper,
 		&WeatherObservation.Config{
 			BindingKeys: []string{shippedBindingKey},
 			// Auth is per provider; these upstreams are stubs needing
@@ -288,6 +288,10 @@ func TestShippedMappingsServeARealSelect(t *testing.T) {
 			t.Errorf("resourceAttributes carries no %q", required)
 		}
 	}
+	source, _ := attributes["source"].(map[string]any)
+	if source["sourceName"] != "India Meteorological Department" {
+		t.Errorf("sourceName = %v, want India Meteorological Department, the name the chat cites", source["sourceName"])
+	}
 
 	// GeoJSON order, and the provider's own echo of the point: the mapping reads
 	// response.location rather than anything the step resolved.
@@ -410,6 +414,9 @@ func TestShippedMappingsExtractTheQueryFromThePayload(t *testing.T) {
 	}
 	if query["lon"] != 73.7898 {
 		t.Errorf("lon = %v, want 73.7898 taken from coordinates[0]", query["lon"])
+	}
+	if len(query) != 2 {
+		t.Errorf("query = %v, want lat and lon only: get-daily answers empty days when sent a date", query)
 	}
 }
 

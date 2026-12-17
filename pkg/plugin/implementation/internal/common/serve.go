@@ -17,6 +17,8 @@ import (
 	"github.com/beckn-one/beckn-onix/pkg/log"
 	"github.com/beckn-one/beckn-onix/pkg/model"
 	"github.com/beckn-one/beckn-onix/pkg/plugin/definition"
+	"github.com/beckn-one/beckn-onix/pkg/plugin/implementation/internal/common/util"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Run serves the request when it is this step's capability, and does nothing
@@ -169,6 +171,7 @@ func (s *Step) serve(ctx *model.StepContext, plan *model.ProviderRecord) error {
 			"%s does not serve action %q; it serves %s",
 			plan.BindingKey, action, strings.Join(plan.ServedActions(), ", ")))
 	}
+	ctx.WithContext(util.WithCallLabels(ctx.Context, action, plan.BindingKey))
 
 	beckn, err := decodeBody(ctx.Body)
 	if err != nil {
@@ -193,12 +196,21 @@ func (s *Step) serve(ctx *model.StepContext, plan *model.ProviderRecord) error {
 	}
 
 	// Resolved from the binding key, so a step serving several providers
-	// authenticates each as itself. Startup guarantees a profile per served
-	// provider; this guards a record arriving for an undeclared key.
-	provider := providerIDFrom(plan.BindingKey)
-	auth, configured := s.auth[provider]
+	// authenticates each as itself, and a participant whose capabilities sit
+	// behind different logins authenticates each capability as itself. Startup
+	// guarantees a profile per served binding; this guards a record arriving
+	// for an undeclared key.
+	// Normally the binding's own credential. A provider whose ACTIONS sit
+	// behind different logins names the lender per action instead -- PMFBY
+	// buys a grievance OTP against one login and files the grievance against
+	// another. Only the credential moves; the host stays this binding's.
+	credentialKey := plan.BindingKey
+	if lender := forBinding(s.config.CredentialFrom, plan.BindingKey)[action]; lender != "" {
+		credentialKey = lender
+	}
+	auth, configured := forBindingOK(s.auth, credentialKey)
 	if !configured {
-		return fmt.Errorf("no credential is configured for %s", plan.BindingKey)
+		return fmt.Errorf("no credential is configured for %s", credentialKey)
 	}
 
 	// The binding's host, unless another binding serves this action.
@@ -206,6 +218,17 @@ func (s *Step) serve(ctx *model.StepContext, plan *model.ProviderRecord) error {
 	base := plan.BaseURL
 	if key := forBinding(s.config.HostedElsewhere, plan.BindingKey)[action]; key != "" {
 		if base, err = HostOf(ctx, s.registry, key); err != nil {
+			return err
+		}
+	}
+
+	// A provider that hands a session out on one call and wants it back on
+	// the next. Fetched before the request is built so a farmer who never
+	// verified is refused without the provider being called at all.
+	session := forBinding(s.config.SessionByBinding, plan.BindingKey)
+	var held sessionCredential
+	if session.sends(action) {
+		if held, err = s.sessionCredentialFor(ctx, session, beckn); err != nil {
 			return err
 		}
 	}
@@ -220,7 +243,7 @@ func (s *Step) serve(ctx *model.StepContext, plan *model.ProviderRecord) error {
 		}
 	}
 
-	upstreamResponse, err := s.call(ctx, auth, base, call, upstreamRequest)
+	upstreamResponse, err := s.call(ctx, auth, held, base, call, upstreamRequest)
 	if err != nil {
 		return err
 	}
@@ -234,6 +257,15 @@ func (s *Step) serve(ctx *model.StepContext, plan *model.ProviderRecord) error {
 	answer, err := decodeBody(upstreamResponse)
 	if err != nil {
 		return fmt.Errorf("provider answered with something that is not JSON: %w", err)
+	}
+
+	// Held before the response is mapped, and the request fails if it cannot
+	// be: an OTP cannot be spent twice, so a token that was taken and dropped
+	// leaves the farmer with no way forward and nothing saying why.
+	if session.captures(action) {
+		if err := s.keepSession(ctx, session, beckn, answer); err != nil {
+			return err
+		}
 	}
 
 	// The same file's other half. It is handed what each party sent, plus
@@ -250,7 +282,8 @@ func (s *Step) serve(ctx *model.StepContext, plan *model.ProviderRecord) error {
 	// Its message is, so it is stripped of both our credentials and whatever
 	// of the request it quoted back -- a refusal naming the mobile it could
 	// not find is the ordinary shape of one.
-	if cause, err := refusalIn(becknResponse); err != nil {
+	if cause, code, err := refusalIn(becknResponse); err != nil {
+		trace.SpanFromContext(ctx).SetAttributes(append(util.RequestIDs(ctx), util.RefusalOutcome(code)...)...)
 		log.Warnf(ctx, "%s refused the request: %v (provider said: %q)",
 			plan.BindingKey, err, s.redactString(redactSent(cause, upstreamRequest)))
 		return err
@@ -282,7 +315,7 @@ func (s *Step) buildRequest(ctx context.Context, call model.ActionPlan, beckn an
 	if err != nil {
 		return nil, err
 	}
-	if _, err := refusalIn(mapped); err != nil {
+	if _, _, err := refusalIn(mapped); err != nil {
 		return nil, err
 	}
 	if len(mapped) == 0 {
@@ -295,10 +328,10 @@ func (s *Step) buildRequest(ctx context.Context, call model.ActionPlan, beckn an
 // field {status, code, message, path, cause}, or nil if there is none. Status
 // 0 or 400 is a 400 with details.path. cause is the provider's own wording,
 // returned for the log and never sent to the caller.
-func refusalIn(mapped []byte) (string, error) {
+func refusalIn(mapped []byte) (cause, code string, err error) {
 	// Cheap text check first: almost no answer carries the field.
 	if !bytes.Contains(mapped, []byte(`"_error"`)) {
-		return "", nil
+		return "", "", nil
 	}
 	// Only _error is held raw. Decoding the whole document into
 	// map[string]json.RawMessage would copy every other top-level value's
@@ -308,7 +341,7 @@ func refusalIn(mapped []byte) (string, error) {
 	}
 	if json.Unmarshal(mapped, &document) != nil || len(document.Error) == 0 ||
 		string(document.Error) == "null" {
-		return "", nil
+		return "", "", nil
 	}
 	// Decoded separately so a malformed _error is told apart from an absent
 	// one: a single pass would fail whole and read as "no refusal here".
@@ -320,14 +353,14 @@ func refusalIn(mapped []byte) (string, error) {
 		Cause   string `json:"cause"`
 	}
 	if json.Unmarshal(document.Error, &r) != nil || r.Message == "" {
-		return "", errors.New("a mapping refused the call with an unreadable _error; it needs status, code and message")
+		return "", "", errors.New("a mapping refused the call with an unreadable _error; it needs status, code and message")
 	}
 	switch r.Status {
 	case 0, http.StatusBadRequest:
 		// CodedErr drops details, so the path needs SchemaValidationErr.
-		return r.Cause, &model.SchemaValidationErr{Errors: []model.Error{*model.NewCodedErrorWithCause(r.Code, r.Message, r.Path, nil)}}
+		return r.Cause, r.Code, &model.SchemaValidationErr{Errors: []model.Error{*model.NewCodedErrorWithCause(r.Code, r.Message, r.Path, nil)}}
 	default:
-		return r.Cause, model.NewCodedErr(r.Status, r.Code, errors.New(r.Message))
+		return r.Cause, r.Code, model.NewCodedErr(r.Status, r.Code, errors.New(r.Message))
 	}
 }
 
@@ -355,10 +388,17 @@ func decodeBody(body []byte) (any, error) {
 
 // forBinding is the setting for bindingKey: its own, else its provider's.
 func forBinding[T any](byKey map[string]T, bindingKey string) T {
+	v, _ := forBindingOK(byKey, bindingKey)
+	return v
+}
+
+// forBindingOK is forBinding, reporting whether either key was set.
+func forBindingOK[T any](byKey map[string]T, bindingKey string) (T, bool) {
 	if v, ok := byKey[bindingKey]; ok {
-		return v
+		return v, true
 	}
-	return byKey[providerIDFrom(bindingKey)]
+	v, ok := byKey[providerIDFrom(bindingKey)]
+	return v, ok
 }
 
 // routeElsewhere sends a request addressed to another network to that network.

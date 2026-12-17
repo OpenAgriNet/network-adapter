@@ -15,12 +15,13 @@ import (
 	"github.com/beckn-one/beckn-onix/pkg/plugin/implementation/internal/common/util"
 	"github.com/beckn-one/beckn-onix/pkg/telemetry"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 )
 
 // call makes the upstream request the plan describes, retrying within util.Budget.
-func (s *Step) call(ctx context.Context, auth *authenticator, baseURL string, call model.ActionPlan, mapped []byte) ([]byte, error) {
+func (s *Step) call(ctx context.Context, auth *authenticator, session sessionCredential, baseURL string, call model.ActionPlan, mapped []byte) ([]byte, error) {
 	endpoint, err := util.BuildEndpoint(baseURL, call, mapped)
 	if err != nil {
 		return nil, err
@@ -49,7 +50,7 @@ func (s *Step) call(ctx context.Context, auth *authenticator, baseURL string, ca
 		}
 		made = attempt
 
-		body, err := s.attempt(ctx, auth, call, endpoint, mapped, timeout)
+		body, err := s.attempt(ctx, auth, session, call, endpoint, mapped, timeout)
 		if err == nil {
 			return body, nil
 		}
@@ -91,19 +92,30 @@ func (s *Step) call(ctx context.Context, auth *authenticator, baseURL string, ca
 }
 
 // attempt makes one upstream request.
-func (s *Step) attempt(ctx context.Context, auth *authenticator, call model.ActionPlan, endpoint string, mapped []byte, timeout time.Duration) ([]byte, error) {
+func (s *Step) attempt(ctx context.Context, auth *authenticator, session sessionCredential, call model.ActionPlan, endpoint string, mapped []byte, timeout time.Duration) ([]byte, error) {
 	attemptCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	method := util.CanonicalMethod(call.Method)
-	req, err := http.NewRequestWithContext(attemptCtx, method, endpoint, util.RequestBody(method, mapped))
+	mapped, err := s.withBodyCredential(attemptCtx, auth, method, mapped)
+	if err != nil {
+		return nil, err
+	}
+	// Named apart from the response body read further down, and asked for
+	// once: the header below describes whatever this is.
+	sending := util.RequestBody(method, mapped, call.SendsBody)
+	req, err := http.NewRequestWithContext(attemptCtx, method, endpoint, sending)
 	if err != nil {
 		return nil, util.DoNotRetry(fmt.Errorf("could not build the request: %w", err))
 	}
-	if util.HasBody(method) {
+	req.Header.Set("User-Agent", util.UserAgent)
+	// Described only when one is actually sent. A call whose entire request
+	// went into the query string has no body, and announcing a JSON one it
+	// does not have is a claim some upstreams act on.
+	if sending != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if err := s.authenticate(auth, req); err != nil {
+	if err := s.authenticate(auth, session, req); err != nil {
 		// Already classified at the source. A missing environment variable is
 		// configuration and marked permanent there; an oauth2 exchange that
 		// could not reach the issuer is weather and is not, so the retry budget
@@ -118,24 +130,38 @@ func (s *Step) attempt(ctx context.Context, auth *authenticator, call model.Acti
 	tracer := otel.Tracer(telemetry.ScopeName, trace.WithInstrumentationVersion(telemetry.ScopeVersion))
 	httpCtx, httpSpan := tracer.Start(attemptCtx, "http "+call.Path)
 	defer httpSpan.End()
+	httpSpan.SetAttributes(util.CallAttributes(ctx, auth.cfg.Provider, method, requested)...)
+	if sending != nil {
+		httpSpan.SetAttributes(util.BodyAttribute("http.request.body", []byte(s.redactString(string(mapped))))...)
+	}
 	req = req.WithContext(httpCtx)
 
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		httpSpan.RecordError(err)
 		httpSpan.SetStatus(codes.Error, "transport_error")
+		httpSpan.SetAttributes(util.Outcome(util.OutcomeError, util.TransportErrorType(err))...)
 		return nil, err
 	}
 	defer resp.Body.Close()
+	httpSpan.SetAttributes(attribute.Int("http.response.status_code", resp.StatusCode))
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, s.config.MaxResponseBytes+1))
 	if err != nil {
+		httpSpan.SetAttributes(util.Outcome(util.OutcomeError, util.ErrorTypeNetwork)...)
 		return nil, fmt.Errorf("could not read the response: %w", err)
 	}
+	httpSpan.SetAttributes(util.BodyAttribute("http.response.body", []byte(s.redactString(string(body))))...)
 	log.Infof(ctx, "%s %s -> %s, %d bytes", method, requested, resp.Status, len(body))
 	if int64(len(body)) > s.config.MaxResponseBytes {
 		// Asking again will not make the answer smaller.
 		return nil, util.DoNotRetry(fmt.Errorf("response exceeds the %d byte limit", s.config.MaxResponseBytes))
+	}
+	if auth.cfg.isAnswer(resp.StatusCode) {
+		log.Infof(ctx, "provider %s answered %s for %s %s; configured as an answer, so it is mapped",
+			auth.cfg.Provider, resp.Status, method, requested)
+		httpSpan.SetAttributes(util.Outcome(util.OutcomeSuccess, "")...)
+		return body, nil
 	}
 	// Any 2xx, not 200 alone: 202, 204 and 201 are all legitimate answers. 3xx
 	// does not reach here, since the client follows redirects.
@@ -149,6 +175,7 @@ func (s *Step) attempt(ctx context.Context, auth *authenticator, call model.Acti
 		log.Warnf(ctx, "provider returned %s for %s %s: %s",
 			resp.Status, method, requested, s.explainRedacted(body))
 		httpSpan.SetStatus(codes.Error, resp.Status)
+		httpSpan.SetAttributes(util.Outcome(util.OutcomeError, util.ErrorTypeHTTP)...)
 
 		// A held token the provider has stopped accepting is dropped, so the
 		// next call exchanges a fresh one.
@@ -170,5 +197,6 @@ func (s *Step) attempt(ctx context.Context, auth *authenticator, call model.Acti
 		}
 		return nil, err
 	}
+	httpSpan.SetAttributes(util.AnswerOutcome(body)...)
 	return body, nil
 }

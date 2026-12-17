@@ -93,31 +93,31 @@ func (s *Step) exchangeToken(ctx context.Context, auth *authenticator) (string, 
 	return s.exchangeOAuth2Token(ctx, auth)
 }
 
-// exchangeQueryToken POSTs a JSON body of configured field names and reads the
-// token out of a configured response field.
+// exchangeQueryToken POSTs a body of configured field names and reads the
+// token out of a configured response field. The body is JSON, or form-encoded
+// where the issuer wants that -- see AuthProfile.TokenEncoding.
 //
 // The lifetime is read from tokenExpiryField when the endpoint states one, and
 // taken from tokenTtl when it does not -- see AuthProfile.
 func (s *Step) exchangeQueryToken(ctx context.Context, auth *authenticator) (string, time.Duration, error) {
 	cfg := auth.cfg
-	user, secret := os.Getenv(cfg.TokenUserEnv), os.Getenv(cfg.TokenSecretEnv)
-	if user == "" || secret == "" {
+	secret := os.Getenv(cfg.TokenSecretEnv)
+	user := ""
+	if cfg.TokenUserEnv != "" {
+		user = os.Getenv(cfg.TokenUserEnv)
+	}
+	if secret == "" || (cfg.TokenUserEnv != "" && user == "") {
 		return "", 0, s.missingCredential(ctx, cfg.Provider, cfg.Scheme,
-			cfg.TokenUserEnv+" and "+cfg.TokenSecretEnv)
+			strings.TrimPrefix(cfg.TokenUserEnv+" and "+cfg.TokenSecretEnv, " and "))
 	}
 
-	// Marshalled rather than concatenated, so a credential containing a quote
-	// or a backslash cannot break out of the JSON it travels in.
-	payload, err := json.Marshal(map[string]string{
-		cfg.TokenUserField:  user,
-		cfg.TokenSecretName: secret,
-	})
+	payload, contentType, err := tokenRequestBody(cfg, user, secret)
 	if err != nil {
 		return "", 0, s.permanentTokenErr(
 			fmt.Errorf("token request body could not be built: %w", err))
 	}
 
-	body, err := s.postForToken(ctx, cfg, payload, "application/json")
+	body, err := s.postForToken(ctx, cfg, payload, contentType)
 	if err != nil {
 		return "", 0, err
 	}
@@ -150,6 +150,78 @@ func (s *Step) exchangeQueryToken(ctx context.Context, auth *authenticator) (str
 	// expires_in: a request that passed the expiry check must not arrive after
 	// the token died. validate has already refused a ttl at or below it.
 	return token, cfg.TokenTTL - util.TokenRefreshSkew, nil
+}
+
+// tokenRequestBody writes the login request in the issuer's encoding: the
+// fixed body with the user and secret set at their (possibly dotted) fields,
+// as JSON, or a flat form where the issuer wants that -- see
+// AuthProfile.TokenEncoding.
+//
+// Both forms escape rather than concatenate, so a credential carrying a quote,
+// a backslash or an ampersand cannot break out of the body it travels in.
+func tokenRequestBody(cfg AuthProfile, user, secret string) ([]byte, string, error) {
+	// Constants beside the credential: which KIND of caller this is, where the
+	// issuer wants that said. validate has refused any that would overwrite
+	// the user or the secret.
+	if cfg.TokenEncoding == util.TokenEncodingForm {
+		// A form carries no nesting, so the names are taken as written.
+		form := url.Values{}
+		if cfg.TokenUserField != "" {
+			form.Set(cfg.TokenUserField, user)
+		}
+		form.Set(cfg.TokenSecretName, secret)
+		for name, value := range cfg.TokenExtraFields {
+			form.Set(name, value)
+		}
+		return []byte(form.Encode()), "application/x-www-form-urlencoded", nil
+	}
+
+	body := map[string]any{}
+	if cfg.TokenRequestBody != "" {
+		if err := json.Unmarshal([]byte(cfg.TokenRequestBody), &body); err != nil {
+			return nil, "", fmt.Errorf("tokenRequestBody is not a JSON object: %w", err)
+		}
+	}
+	if cfg.TokenUserField != "" {
+		if err := setDottedField(body, cfg.TokenUserField, user); err != nil {
+			return nil, "", err
+		}
+	}
+	if err := setDottedField(body, cfg.TokenSecretName, secret); err != nil {
+		return nil, "", err
+	}
+	for name, value := range cfg.TokenExtraFields {
+		if err := setDottedField(body, name, value); err != nil {
+			return nil, "", err
+		}
+	}
+	// Marshalled rather than concatenated, for the same reason as the form.
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return nil, "", err
+	}
+	return payload, "application/json", nil
+}
+
+// setDottedField sets a.b.c in a JSON object, creating the objects on the way.
+func setDottedField(body map[string]any, path, value string) error {
+	parts := strings.Split(path, ".")
+	for _, part := range parts[:len(parts)-1] {
+		next, exists := body[part]
+		if !exists {
+			child := map[string]any{}
+			body[part] = child
+			body = child
+			continue
+		}
+		child, isObject := next.(map[string]any)
+		if !isObject {
+			return fmt.Errorf("token request field %q runs through %q, which is not an object", path, part)
+		}
+		body = child
+	}
+	body[parts[len(parts)-1]] = value
+	return nil
 }
 
 // exchangeOAuth2Token performs the client_credentials grant.
@@ -207,6 +279,7 @@ func (s *Step) postForToken(ctx context.Context, cfg AuthProfile, payload []byte
 			fmt.Errorf("token request could not be built: %w", err))
 	}
 	req.Header.Set("Content-Type", contentType)
+	req.Header.Set("User-Agent", util.UserAgent)
 
 	resp, err := s.httpClient.Do(req)
 	if err != nil {

@@ -101,6 +101,13 @@ func (m metricsProvider) New(ctx context.Context, config map[string]string) (*te
 		telemetry.SetNetworkMetricsConfig("", v)
 	}
 
+	// How much of each provider call's bodies goes on its span, and of each
+	// Beckn body into its audit record.
+	applyBodyLimit(ctx, config, "spanBodyBytes", telemetry.SpanBodyBytes, telemetry.SetSpanBodyBytes)
+	applyBodyLimit(ctx, config, "auditBodyBytes", telemetry.AuditBodyBytes, telemetry.SetAuditBodyBytes)
+	telemetryConfig.TraceBatchSize = parseBatchSize(ctx, config, "traceBatchSize")
+	telemetryConfig.AuditBatchSize = parseBatchSize(ctx, config, "auditBatchSize")
+
 	log.Debugf(ctx, "Telemetry config mapped: %+v", telemetryConfig)
 	provider, err := m.impl.New(ctx, telemetryConfig)
 	if err != nil {
@@ -158,4 +165,32 @@ func parseCacheTTL(s string) int64 {
 		return 3600
 	}
 	return v
+}
+
+// applyBodyLimit sets a body size limit from config, keeping the current one if the value is not a whole number.
+func applyBodyLimit(ctx context.Context, config map[string]string, key string, current func() int, set func(int)) {
+	v, ok := config[key]
+	if !ok || v == "" {
+		return
+	}
+	limit, err := strconv.Atoi(v)
+	if err != nil || limit < 0 {
+		log.Warnf(ctx, "Invalid %s value '%s', keeping %d", key, v, current())
+		return
+	}
+	set(limit)
+}
+
+// parseBatchSize reads how many records go in one export; 0 leaves the default in place.
+func parseBatchSize(ctx context.Context, config map[string]string, key string) int {
+	v, ok := config[key]
+	if !ok || v == "" {
+		return 0
+	}
+	size, err := strconv.Atoi(v)
+	if err != nil || size <= 0 {
+		log.Warnf(ctx, "Invalid %s value '%s', using the default", key, v)
+		return 0
+	}
+	return size
 }

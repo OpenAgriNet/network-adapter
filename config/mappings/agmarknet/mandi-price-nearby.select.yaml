@@ -1,0 +1,189 @@
+# Agmarknet Vistaar, openagrinet:MandiPrice, select, through the nearby endpoint
+# (/v1/fetch-agmarknet-vistaar-location). Both directions, one file.
+#
+# The caller sends the farmer's point in coverageAreas; Agmarknet finds the
+# nearest mandi with prices, so the request carries no market codes.
+
+required:
+  - check: |
+      (
+        $ra := beckn.message.contract.commitments[0].resources[0].resourceAttributes;
+        $point := $ra.coverageAreas[type = "Point"][0];
+        $count($point.coordinates) = 2
+          and $type($point.coordinates[0]) = "number"
+          and $type($point.coordinates[1]) = "number"
+      )
+    message: "this capability needs the farmer's point as a GeoJSON Point in coverageAreas"
+  - check: |
+      (
+        $ra := beckn.message.contract.commitments[0].resources[0].resourceAttributes;
+        $code := $ra.supportedCommodities[0].code;
+        $exists($code) and $count($match($string($code), /^[0-9]+$/)) > 0
+      )
+    message: "this capability needs a numeric Agmarknet commodity code in supportedCommodities"
+  - check: |
+      (
+        $ra := beckn.message.contract.commitments[0].resources[0].resourceAttributes;
+        $exists($ra.validity.startsAt) and $exists($ra.validity.endsAt)
+      )
+    message: "this capability needs a validity window; it reports prices for a day or a range"
+  - check: |
+      (
+        $ra := beckn.message.contract.commitments[0].resources[0].resourceAttributes;
+        $substring($ra.validity.startsAt, 0, 10) <= $substring($ra.validity.endsAt, 0, 10)
+      )
+    message: "validity.startsAt must not be after validity.endsAt"
+  - check: |
+      (
+        $ra := beckn.message.contract.commitments[0].resources[0].resourceAttributes;
+        $days := ($toMillis($substring($ra.validity.endsAt, 0, 10))
+                  - $toMillis($substring($ra.validity.startsAt, 0, 10))) / 86400000;
+        $days <= 30
+      )
+    message: "Agmarknet's nearby prices cover at most 30 days between start and end"
+
+request: |
+  (
+    $ra := beckn.message.contract.commitments[0].resources[0].resourceAttributes;
+    $point := $ra.coverageAreas[type = "Point"][0];
+    $from := $substring($ra.validity.startsAt, 0, 10);
+    $to := $substring($ra.validity.endsAt, 0, 10);
+
+    $ddmmyyyy := function($iso) {
+      $substring($iso, 8, 2) & "-" & $substring($iso, 5, 2) & "-" & $substring($iso, 0, 4)
+    };
+
+    /* GeoJSON writes longitude first. One day goes as date, a range as from/to. */
+    $merge([
+      {
+        "commodity_id": $string($ra.supportedCommodities[0].code),
+        "lat":          $string($point.coordinates[1]),
+        "long":         $string($point.coordinates[0])
+      },
+      $from = $to
+        ? { "date": $ddmmyyyy($from) }
+        : { "from_date": $ddmmyyyy($from), "to_date": $ddmmyyyy($to) }
+    ])
+  )
+
+response: |
+  (
+    /* Agmarknet sends both "no data" and "Token is required" as HTTP 400; only
+       the second carries an error field, and it must not read as an empty day. */
+    $exists(response.error) ? $error("Agmarknet answered: " & response.error);
+
+    /* A no-data answer is an object without rows, so it maps to no resources. */
+    $records := $type(response) = "array" ? response
+              : $exists(response.data) ? response.data
+              : $exists(response.records) ? response.records
+              : [];
+
+    $selected := beckn.message.contract.commitments[0];
+    $ra := $selected.resources[0].resourceAttributes;
+    $ctx := $ra.`@context`;
+
+    $iso := function($ddmmyyyy) {
+      $substring($ddmmyyyy, 6, 4) & "-" & $substring($ddmmyyyy, 3, 2) & "-" & $substring($ddmmyyyy, 0, 2)
+    };
+    $slug := function($v) { $exists($v) ? $replace($lowercase($trim($v)), " ", "-") };
+
+    /* The mandi comes from the row: the request names a point, not a market. */
+    $resourceId := function($r) {
+      "res:agmarknet:" & $join([
+        $slug($r.Market),
+        $ra.supportedCommodities[0].code,
+        $iso($r.`Arrival Date`),
+        $slug($r.Variety),
+        $slug($r.Grade)
+      ], ":")
+    };
+
+    $fields := $exists($ra.supportedPriceFields)
+             ? $ra.supportedPriceFields
+             : ["Minimum", "Maximum", "Modal"];
+
+    /* Agmarknet sends prices as strings and an unreported one as a marker like "NR". */
+    $priced := function($value) {
+      $type($value) = "number"
+        ? $value
+        : ($type($value) = "string" and $match($value, /^[0-9]+(\.[0-9]+)?$/)
+            ? $number($value))
+    };
+
+    /* A row without a date, a unit or any asked-for price cannot make a valid resource. */
+    $conformant := function($r) {
+      $count($match($iso($r.`Arrival Date`), /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/)) > 0
+        and $exists($r.`Price Unit`)
+        and (("Minimum" in $fields and $exists($priced($r.`Min Price`)))
+             or ("Maximum" in $fields and $exists($priced($r.`Max Price`)))
+             or ("Modal" in $fields and $exists($priced($r.`Modal Price`))))
+    };
+    $usable := $filter($records, $conformant);
+
+    {
+      "context": {
+        "version":       beckn.context.version,
+        "action":        "on_select",
+        "networkId":     beckn.context.networkId,
+        "transactionId": beckn.context.transactionId,
+        "messageId":     beckn.context.messageId,
+        "timestamp":     $now()
+      },
+      "message": {
+        "contract": {
+          "commitments": [
+            {
+              "status": {
+                "descriptor": { "code": "ACTIVE", "name": "active" }
+              },
+              "offer": $merge([
+                $selected.offer,
+                { "resourceIds": [$map($usable, function($r) { $resourceId($r) })] }
+              ]),
+              "resources": [$map($usable, function($r) {
+                {
+                  "id": $resourceId($r),
+                  "quantity": { "count": 1 },
+                  "resourceAttributes": {
+                    "@context": $ctx,
+                    "@type": "openagrinet:MandiPrice",
+                    "informationMode": "Direct",
+                    "subjectCategories": ["Market"],
+                    "source": {
+                      "sourceId": "agmarknet",
+                      "sourceName": "Agmarknet Vistaar"
+                    },
+                    /* The code is the caller's: Agmarknet answers with a crop name only. */
+                    "supportedCommodities": [
+                      {
+                        "code": $ra.supportedCommodities[0].code,
+                        "name": $r.Commodity
+                      }
+                    ],
+                    "commodityGroup": $r.Group,
+                    "variety":        $r.Variety,
+                    "grade":          $r.Grade,
+                    "market": {
+                      "marketName": $trim($r.Market),
+                      "district":   $trim($r.District),
+                      "state":      $trim($r.State)
+                    },
+                    "arrivalDate": $iso($r.`Arrival Date`),
+                    "prices": {
+                      "minimum":  "Minimum" in $fields ? $priced($r.`Min Price`),
+                      "maximum":  "Maximum" in $fields ? $priced($r.`Max Price`),
+                      "modal":    "Modal" in $fields ? $priced($r.`Modal Price`),
+                      /* Agmarknet reports no currency; its prices are rupees. */
+                      "currency": "INR",
+                      "unit":     $r.`Price Unit`
+                    },
+                    "generatedAt": $now()
+                  }
+                }
+              })]
+            }
+          ]
+        }
+      }
+    }
+  )

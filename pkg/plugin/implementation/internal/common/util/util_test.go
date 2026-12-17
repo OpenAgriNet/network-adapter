@@ -1,6 +1,8 @@
 package util
 
 import (
+	"bytes"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -59,6 +61,115 @@ func TestBuildEndpointJoinsWithOneSlash(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("BuildEndpoint(%q, %q) = %q, want %q", tc.base, tc.path, got, tc.want)
 		}
+	}
+}
+
+// --- the fields a mapping sends to the query string ---------------------------
+
+// A POST whose input the upstream reads from the URL. KHC's check-status is the
+// case: grievanceNo in the body answers 400 "grievanceNo is required", the same
+// value in the query reaches the grievance. The mapping says so, because the
+// mapping is the file that describes this provider's shape.
+func TestAPostCarriesTheMappingsQueryFields(t *testing.T) {
+	t.Parallel()
+
+	mapped := []byte(`{"_query":{"grievanceNo":"BR/100012/12"}}`)
+	call := model.ActionPlan{Method: http.MethodPost, Path: "/v1/state/grievances/check-status"}
+
+	got, err := BuildEndpoint("http://khc:9106", call, mapped)
+	if err != nil {
+		t.Fatalf("BuildEndpoint returned an unexpected error: %v", err)
+	}
+	want := "http://khc:9106/v1/state/grievances/check-status?grievanceNo=BR%2F100012%2F12"
+	if got != want {
+		t.Errorf("BuildEndpoint = %q, want %q", got, want)
+	}
+	if body := RequestBody(http.MethodPost, mapped, false); body != nil {
+		t.Error("a request that was entirely query parameters was given a body as well")
+	}
+}
+
+// Both halves at once, which is the shape _query exists to allow: the row's
+// method and path do not change, and the mapping places each field.
+func TestAPostCanSendAQueryAndABody(t *testing.T) {
+	t.Parallel()
+
+	mapped := []byte(`{"_query":{"id":"7"},"otp":"123456"}`)
+	call := model.ActionPlan{Method: http.MethodPost, Path: "/verify"}
+
+	got, err := BuildEndpoint("http://khc:9106", call, mapped)
+	if err != nil {
+		t.Fatalf("BuildEndpoint returned an unexpected error: %v", err)
+	}
+	if want := "http://khc:9106/verify?id=7"; got != want {
+		t.Errorf("BuildEndpoint = %q, want %q", got, want)
+	}
+	_, body, err := Split(mapped, true)
+	if err != nil {
+		t.Fatalf("Split returned an unexpected error: %v", err)
+	}
+	if string(body) != `{"otp":"123456"}` {
+		t.Errorf("Split body = %s, want the request without its query fields", body)
+	}
+}
+
+// Every mapping that does not use the key, which is all of them but one. The
+// bytes must pass through untouched: re-marshalling re-orders keys, and a body
+// is not always an object -- a sealed envelope is a string.
+func TestARequestWithoutQueryFieldsIsUntouched(t *testing.T) {
+	t.Parallel()
+
+	for _, mapped := range []string{
+		`{"mobileNumber":"9000000001"}`,
+		`"a sealed envelope"`,
+		`[{"one":1}]`,
+	} {
+		call := model.ActionPlan{Method: http.MethodPost, Path: "/auth/send-otp"}
+		got, err := BuildEndpoint("http://khc:9106", call, []byte(mapped))
+		if err != nil {
+			t.Fatalf("BuildEndpoint(%s) returned an unexpected error: %v", mapped, err)
+		}
+		if want := "http://khc:9106/auth/send-otp"; got != want {
+			t.Errorf("BuildEndpoint(%s) = %q, want %q", mapped, got, want)
+		}
+		_, body, err := Split([]byte(mapped), true)
+		if err != nil || string(body) != mapped {
+			t.Errorf("Split(%s) = %s, %v; want the bytes unchanged", mapped, body, err)
+		}
+	}
+}
+
+// A GET already sends its whole request as the query string, so naming some of
+// it is redundant rather than wrong -- and a mapping moved from POST to GET
+// must not silently drop the half it named.
+func TestAGetSendsNamedAndUnnamedFieldsAlike(t *testing.T) {
+	t.Parallel()
+
+	call := model.ActionPlan{Method: http.MethodGet, Path: "/Status"}
+	got, err := BuildEndpoint("http://aif:9103", call,
+		[]byte(`{"_query":{"applicationNo":"7"},"year":"2026"}`))
+	if err != nil {
+		t.Fatalf("BuildEndpoint returned an unexpected error: %v", err)
+	}
+	if want := "http://aif:9103/Status?applicationNo=7&year=2026"; got != want {
+		t.Errorf("BuildEndpoint = %q, want %q", got, want)
+	}
+}
+
+// The reserved key names the query, so what it holds has to be able to be one.
+// Named here so a mapping writing an object inside it is told which field, not
+// handed a 404 from a provider that never saw the value.
+func TestQueryFieldsMustBeScalars(t *testing.T) {
+	t.Parallel()
+
+	_, err := BuildEndpoint("http://khc:9106",
+		model.ActionPlan{Method: http.MethodPost, Path: "/check"},
+		[]byte(`{"_query":{"grievance":{"no":"BR/1/1"}}}`))
+	if err == nil {
+		t.Fatal("BuildEndpoint accepted an object as a query parameter")
+	}
+	if !strings.Contains(err.Error(), QueryField) || !strings.Contains(err.Error(), "grievance") {
+		t.Errorf("error %q names neither the reserved key nor the field inside it", err)
 	}
 }
 
@@ -124,6 +235,27 @@ func TestAsQueryRendersScalarsWithoutInventingPrecision(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("query %q is missing %q", got, want)
 		}
+	}
+}
+
+// A mapping that produces a number -- $number(...) in JSONata -- used to reach
+// the provider in exponent form once it passed six significant digits, so an
+// AIF beneficiary id or a ten-digit mobile number arrived as 1.23456789e+08
+// and the upstream answered 401 for an identifier it had never seen.
+func TestAsQueryRendersALongIdentifierInFull(t *testing.T) {
+	t.Parallel()
+
+	got, err := asQuery([]byte(`{"beneficiaryId":123456789,"mobile":9876543210,"small":101}`))
+	if err != nil {
+		t.Fatalf("asQuery() returned an unexpected error: %v", err)
+	}
+	for _, want := range []string{"beneficiaryId=123456789", "mobile=9876543210", "small=101"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("query %q is missing %q", got, want)
+		}
+	}
+	if strings.Contains(got, "e+") {
+		t.Errorf("query %q carries an exponent; no upstream parses one", got)
 	}
 }
 
@@ -301,5 +433,37 @@ func TestVerifyPathRefusesDotSegmentsAndFragments(t *testing.T) {
 		if err := verifyPath(path); err != nil {
 			t.Errorf("verifyPath(%q) = %v, want nil", path, err)
 		}
+	}
+}
+
+// A GET whose operation declares a requestBody sends one, and keeps its
+// parameters out of the query string. AIF's loan status and ticket list are
+// the reason: they read the parameter from the body and answer "Request body
+// is empty." without it, while refusing POST outright.
+func TestAGetCanSendABodyWhenTheOperationDeclaresOne(t *testing.T) {
+	mapped := []byte(`{"loanApplicationNumber":2084955}`)
+	call := model.ActionPlan{Method: http.MethodGet, Path: "/Status", SendsBody: true}
+
+	got, err := BuildEndpoint("http://aif:9103", call, mapped)
+	if err != nil {
+		t.Fatalf("BuildEndpoint returned an unexpected error: %v", err)
+	}
+	if want := "http://aif:9103/Status"; got != want {
+		t.Errorf("BuildEndpoint = %q, want %q -- a declared body must not also become a query", got, want)
+	}
+	body := RequestBody(http.MethodGet, mapped, true)
+	if body == nil {
+		t.Fatal("a GET declaring a requestBody was given no body")
+	}
+	sent, _ := io.ReadAll(body)
+	if !bytes.Equal(bytes.TrimSpace(sent), mapped) {
+		t.Errorf("body = %s, want %s", sent, mapped)
+	}
+}
+
+// The declaration is opt-in: without it a GET behaves exactly as before.
+func TestAGetWithoutADeclarationStillSendsNoBody(t *testing.T) {
+	if body := RequestBody(http.MethodGet, []byte(`{"a":1}`), false); body != nil {
+		t.Error("a GET that declares no requestBody was given one")
 	}
 }

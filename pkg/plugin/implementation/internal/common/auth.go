@@ -3,11 +3,15 @@
 package common
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,7 +31,7 @@ type AuthProfile struct {
 	// operator guessing which block to look at.
 	Provider string
 
-	// One of none, basic, header, query, oauth2, tokenQuery or tokenHeader.
+	// One of none, basic, header, query, body, oauth2, tokenQuery or tokenHeader.
 	Scheme string
 
 	// Variable NAMES, never the values.
@@ -38,9 +42,26 @@ type AuthProfile struct {
 	HeaderName     string
 	HeaderValueEnv string
 
+	// A second fixed header, sent beside whatever the scheme sends rather than
+	// instead of it. See docs/adr/0006-a-binding-may-carry-its-own-credential.md
+	ExtraHeaderName     string
+	ExtraHeaderValueEnv string
+
+	// tokenHeader only. Put before the token, joined with a space, e.g. Bearer.
+	TokenHeaderPrefix string
+
 	// The parameter to add, and the variable holding its value.
 	QueryName     string
 	QueryValueEnv string
+
+	// The JSON body field to set, and the variable holding its value.
+	BodyField    string
+	BodyValueEnv string
+
+	// Non-2xx statuses this provider uses for a real answer, such as SATHI's 409
+	// for "no stock". Their body goes to the response mapping instead of failing.
+	AnswerStatusesRaw string
+	AnswerStatuses    []int
 
 	// The token endpoint. Not a credential, so it is named directly -- but it
 	// is deployment-specific, so the reference config carries a placeholder.
@@ -59,6 +80,21 @@ type AuthProfile struct {
 	TokenUserEnv    string
 	TokenSecretName string
 	TokenSecretEnv  string
+
+	// The fixed part of the login request, as a JSON object (e.g. a GraphQL
+	// query); the secret is added into it, a dotted field meaning one level down.
+	TokenRequestBody string
+
+	// How the token request is written: "json" (the default) or "form", for an
+	// issuer that wants application/x-www-form-urlencoded.
+	TokenEncoding string
+
+	// Constant non-secret fields the token endpoint wants beside the user and
+	// the secret, as "name=value,name=value". An issuer that identifies the
+	// KIND of caller as well as the caller needs one; it is config rather than
+	// a variable because it is not a credential.
+	TokenExtraFieldsRaw string
+	TokenExtraFields    map[string]string
 
 	// Where the token sits in the response body, as a dotted path.
 	TokenResponseField string
@@ -110,6 +146,11 @@ func (a *AuthProfile) validate() error {
 			return fmt.Errorf(
 				"%s: authScheme query requires queryName and queryValueEnv", a.Provider)
 		}
+	case util.AuthSchemeBody:
+		if a.BodyField == "" || a.BodyValueEnv == "" {
+			return fmt.Errorf(
+				"%s: authScheme body requires bodyField and bodyValueEnv", a.Provider)
+		}
 	case util.AuthSchemeOAuth2:
 		if a.TokenURL == "" || a.ClientIDEnv == "" || a.ClientSecretEnv == "" {
 			return fmt.Errorf(
@@ -121,12 +162,16 @@ func (a *AuthProfile) validate() error {
 		// keys, the response key and the parameter or header name are all this
 		// provider's spelling, and guessing any of them sends a malformed
 		// request whose rejection says nothing about the cause.
-		if a.TokenURL == "" || a.TokenUserField == "" || a.TokenUserEnv == "" ||
-			a.TokenSecretName == "" || a.TokenSecretEnv == "" ||
+		if a.TokenURL == "" || a.TokenSecretName == "" || a.TokenSecretEnv == "" ||
 			a.TokenResponseField == "" {
 			return fmt.Errorf("%s: authScheme %s requires tokenUrl, "+
-				"tokenUserField, tokenUserEnv, tokenSecretField, tokenSecretEnv "+
-				"and tokenResponseField", a.Provider, a.Scheme)
+				"tokenSecretField, tokenSecretEnv and tokenResponseField", a.Provider, a.Scheme)
+		}
+		if err := a.validateTokenUser(); err != nil {
+			return err
+		}
+		if err := a.validateTokenRequestBody(); err != nil {
+			return err
 		}
 		if a.Scheme == util.AuthSchemeTokenQuery && a.QueryName == "" {
 			return fmt.Errorf("%s: authScheme tokenQuery requires queryName", a.Provider)
@@ -134,6 +179,25 @@ func (a *AuthProfile) validate() error {
 		if a.Scheme == util.AuthSchemeTokenHeader && a.HeaderName == "" {
 			return fmt.Errorf("%s: authScheme tokenHeader requires headerName", a.Provider)
 		}
+		switch a.TokenEncoding {
+		case "", util.TokenEncodingJSON, util.TokenEncodingForm:
+		default:
+			return fmt.Errorf("%s: tokenEncoding %q must be %s or %s",
+				a.Provider, a.TokenEncoding, util.TokenEncodingJSON, util.TokenEncodingForm)
+		}
+		extra, err := parseTokenExtraFields(a.Provider, a.TokenExtraFieldsRaw)
+		if err != nil {
+			return err
+		}
+		// A constant that collides with the user or the secret would silently
+		// overwrite the credential, and the rejection would not say so.
+		for name := range extra {
+			if name == a.TokenUserField || name == a.TokenSecretName {
+				return fmt.Errorf("%s: tokenExtraFields sets %s, which tokenUserField or "+
+					"tokenSecretField already sends", a.Provider, name)
+			}
+		}
+		a.TokenExtraFields = extra
 		// The lifetime comes from exactly one of the two: a field the provider
 		// sets on each token, or a fixed duration configured here.
 		switch {
@@ -169,8 +233,72 @@ func (a *AuthProfile) validate() error {
 			"and is none where the upstream needs no credential", a.Provider)
 	default:
 		return fmt.Errorf(
-			"%s: unknown authScheme %q: must be none, basic, header, query, "+
+			"%s: unknown authScheme %q: must be none, basic, header, query, body, "+
 				"oauth2, tokenQuery or tokenHeader", a.Provider, a.Scheme)
+	}
+	// Independent of the scheme, so checked outside the switch. One without
+	// the other is a half-written block: a name with no variable sends an
+	// empty header, and a variable with no name sends nothing at all.
+	if (a.ExtraHeaderName == "") != (a.ExtraHeaderValueEnv == "") {
+		return fmt.Errorf(
+			"%s: extraHeaderName and extraHeaderValueEnv are set together or not at all",
+			a.Provider)
+	}
+	if a.ExtraHeaderName != "" && strings.EqualFold(a.ExtraHeaderName, a.HeaderName) {
+		return fmt.Errorf(
+			"%s: extraHeaderName %q is the header the scheme already sets, so one would overwrite the other",
+			a.Provider, a.ExtraHeaderName)
+	}
+	if a.AnswerStatusesRaw != "" {
+		statuses, err := parseAnswerStatuses(a.Provider, a.AnswerStatusesRaw)
+		if err != nil {
+			return err
+		}
+		a.AnswerStatuses = statuses
+	}
+	return nil
+}
+
+// parseAnswerStatuses reads a comma-separated list of 4xx statuses. 5xx stays a
+// failure so it is still retried, and 2xx is already an answer.
+func parseAnswerStatuses(provider, raw string) ([]int, error) {
+	var statuses []int
+	for _, part := range strings.Split(raw, ",") {
+		status, err := strconv.Atoi(strings.TrimSpace(part))
+		if err != nil || status < 400 || status > 499 {
+			return nil, fmt.Errorf("%s: answerStatuses %q must be a comma-separated list of 4xx statuses",
+				provider, raw)
+		}
+		statuses = append(statuses, status)
+	}
+	return statuses, nil
+}
+
+// isAnswer reports whether this provider uses status for a real answer.
+func (a *AuthProfile) isAnswer(status int) bool {
+	return slices.Contains(a.AnswerStatuses, status)
+}
+
+// validateTokenUser keeps the user optional only for a login with a fixed request
+// body, such as a refresh-token login; a plain login must name its user.
+func (a *AuthProfile) validateTokenUser() error {
+	hasField, hasEnv := a.TokenUserField != "", a.TokenUserEnv != ""
+	if hasField != hasEnv || (!hasField && a.TokenRequestBody == "") {
+		return fmt.Errorf("%s: authScheme %s needs tokenUserField and tokenUserEnv together; "+
+			"only a login with tokenRequestBody may leave both out", a.Provider, a.Scheme)
+	}
+	return nil
+}
+
+// validateTokenRequestBody refuses a body that is not a JSON object, at startup
+// rather than on the first call.
+func (a *AuthProfile) validateTokenRequestBody() error {
+	if a.TokenRequestBody == "" {
+		return nil
+	}
+	var body map[string]any
+	if err := json.Unmarshal([]byte(a.TokenRequestBody), &body); err != nil || body == nil {
+		return fmt.Errorf("%s: tokenRequestBody must be a JSON object", a.Provider)
 	}
 	return nil
 }
@@ -244,27 +372,116 @@ func ParseProviderAuth(config map[string]string) (map[string]*AuthProfile, error
 // Being the whole vocabulary, this is also what makes the dash split decidable
 // and turns a misspelled setting into a startup error.
 var authFields = map[string]func(*AuthProfile, string){
-	"authScheme":      func(p *AuthProfile, v string) { p.Scheme = v },
-	"usernameEnv":     func(p *AuthProfile, v string) { p.UsernameEnv = v },
-	"passwordEnv":     func(p *AuthProfile, v string) { p.PasswordEnv = v },
-	"headerName":      func(p *AuthProfile, v string) { p.HeaderName = v },
-	"headerValueEnv":  func(p *AuthProfile, v string) { p.HeaderValueEnv = v },
-	"queryName":       func(p *AuthProfile, v string) { p.QueryName = v },
-	"queryValueEnv":   func(p *AuthProfile, v string) { p.QueryValueEnv = v },
-	"tokenUrl":        func(p *AuthProfile, v string) { p.TokenURL = v },
-	"clientIdEnv":     func(p *AuthProfile, v string) { p.ClientIDEnv = v },
-	"clientSecretEnv": func(p *AuthProfile, v string) { p.ClientSecretEnv = v },
+	"authScheme":     func(p *AuthProfile, v string) { p.Scheme = v },
+	"usernameEnv":    func(p *AuthProfile, v string) { p.UsernameEnv = v },
+	"passwordEnv":    func(p *AuthProfile, v string) { p.PasswordEnv = v },
+	"headerName":     func(p *AuthProfile, v string) { p.HeaderName = v },
+	"headerValueEnv": func(p *AuthProfile, v string) { p.HeaderValueEnv = v },
+
+	"extraHeaderName":     func(p *AuthProfile, v string) { p.ExtraHeaderName = v },
+	"extraHeaderValueEnv": func(p *AuthProfile, v string) { p.ExtraHeaderValueEnv = v },
+	"queryName":           func(p *AuthProfile, v string) { p.QueryName = v },
+	"queryValueEnv":       func(p *AuthProfile, v string) { p.QueryValueEnv = v },
+	"bodyField":           func(p *AuthProfile, v string) { p.BodyField = v },
+	"bodyValueEnv":        func(p *AuthProfile, v string) { p.BodyValueEnv = v },
+	"answerStatuses":      func(p *AuthProfile, v string) { p.AnswerStatusesRaw = v },
+	"tokenUrl":            func(p *AuthProfile, v string) { p.TokenURL = v },
+	"clientIdEnv":         func(p *AuthProfile, v string) { p.ClientIDEnv = v },
+	"clientSecretEnv":     func(p *AuthProfile, v string) { p.ClientSecretEnv = v },
 
 	"tokenUserField":     func(p *AuthProfile, v string) { p.TokenUserField = v },
 	"tokenUserEnv":       func(p *AuthProfile, v string) { p.TokenUserEnv = v },
 	"tokenSecretField":   func(p *AuthProfile, v string) { p.TokenSecretName = v },
 	"tokenSecretEnv":     func(p *AuthProfile, v string) { p.TokenSecretEnv = v },
 	"tokenResponseField": func(p *AuthProfile, v string) { p.TokenResponseField = v },
+	"tokenEncoding":      func(p *AuthProfile, v string) { p.TokenEncoding = v },
+	"tokenExtraFields":   func(p *AuthProfile, v string) { p.TokenExtraFieldsRaw = v },
 	// Kept as written and turned into a duration by validate, so a bad value is
 	// refused at startup naming the provider rather than read as zero -- which
 	// would mean re-exchanging a token on every single call.
-	"tokenTtl":         func(p *AuthProfile, v string) { p.TokenTTLRaw = v },
-	"tokenExpiryField": func(p *AuthProfile, v string) { p.TokenExpiryField = v },
+	"tokenTtl":          func(p *AuthProfile, v string) { p.TokenTTLRaw = v },
+	"tokenExpiryField":  func(p *AuthProfile, v string) { p.TokenExpiryField = v },
+	"tokenRequestBody":  func(p *AuthProfile, v string) { p.TokenRequestBody = v },
+	"tokenHeaderPrefix": func(p *AuthProfile, v string) { p.TokenHeaderPrefix = v },
+}
+
+// parseTokenExtraFields reads "name=value,name=value" into a map. Values are
+// constants, never credentials: anything secret belongs in a variable, and
+// this string sits in config that is read by more people than the environment.
+func parseTokenExtraFields(provider, raw string) (map[string]string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	fields := map[string]string{}
+	for _, pair := range strings.Split(raw, ",") {
+		if strings.TrimSpace(pair) == "" {
+			continue
+		}
+		name, value, found := strings.Cut(pair, "=")
+		name, value = strings.TrimSpace(name), strings.TrimSpace(value)
+		if !found || name == "" || value == "" {
+			return nil, fmt.Errorf("%s: tokenExtraFields %q must be name=value pairs separated by commas",
+				provider, raw)
+		}
+		if _, repeated := fields[name]; repeated {
+			return nil, fmt.Errorf("%s: tokenExtraFields sets %s twice", provider, name)
+		}
+		fields[name] = value
+	}
+	return fields, nil
+}
+
+// ParseCredentialOverrides takes the credentialFrom settings out of the config.
+//
+//	credentialFrom-<bindingKey> = "init=<bindingKey>,confirm=<bindingKey>"
+//
+// A provider whose CAPABILITIES sit behind different logins is already served
+// by a profile per binding key. This is for one whose ACTIONS do: PMFBY files
+// and reads a grievance against its FGMS login, and buys the OTP for that same
+// grievance against a different login entirely, so one capability needs two
+// credentials split by action.
+//
+// It is the credential twin of HostedElsewhere (ADR-0002), which swaps the
+// host and deliberately keeps the credential. This swaps the credential and
+// keeps the host.
+func ParseCredentialOverrides(config map[string]string) (map[string]map[string]string, map[string]string, error) {
+	overrides := map[string]map[string]string{}
+	rest := make(map[string]string, len(config))
+	for key, value := range config {
+		field, bindingKey, dashed := strings.Cut(key, "-")
+		if !dashed || field != "credentialFrom" {
+			rest[key] = value
+			continue
+		}
+		byAction := map[string]string{}
+		for _, pair := range strings.Split(value, ",") {
+			if pair = strings.TrimSpace(pair); pair == "" {
+				continue
+			}
+			action, from, ok := strings.Cut(pair, "=")
+			action, from = strings.TrimSpace(action), strings.TrimSpace(from)
+			if !ok || action == "" || from == "" {
+				return nil, nil, fmt.Errorf(
+					"%s: credentialFrom %q must be action=bindingKey pairs separated by commas",
+					bindingKey, value)
+			}
+			if _, repeated := byAction[action]; repeated {
+				return nil, nil, fmt.Errorf("%s: credentialFrom names %s twice", bindingKey, action)
+			}
+			byAction[action] = from
+		}
+		if len(byAction) > 0 {
+			overrides[bindingKey] = byAction
+		}
+	}
+	// Left nil when nothing is configured, the way the envelope package leaves
+	// HostedElsewhere. An empty map and a nil one behave alike at every read,
+	// but they are not reflect.DeepEqual, and a config test comparing whole
+	// Config values fails on the difference.
+	if len(overrides) == 0 {
+		return nil, rest, nil
+	}
+	return overrides, rest, nil
 }
 
 // providerIDFrom returns the provider half of "<participantId>|<capabilityCode>".
@@ -291,9 +508,45 @@ func (s *Step) missingCredential(ctx context.Context, provider, scheme, envNames
 	return util.DoNotRetry(err)
 }
 
+// withBodyCredential returns the mapped body with the body scheme's credential
+// added. Other schemes get the body back unchanged.
+func (s *Step) withBodyCredential(ctx context.Context, auth *authenticator, method string, mapped []byte) ([]byte, error) {
+	cfg := auth.cfg
+	if cfg.Scheme != util.AuthSchemeBody {
+		return mapped, nil
+	}
+	if !util.HasBody(method) {
+		return nil, util.DoNotRetry(fmt.Errorf(
+			"%s: authScheme body needs a request body, and %s sends none", cfg.Provider, method))
+	}
+	value := os.Getenv(cfg.BodyValueEnv)
+	if value == "" {
+		return nil, s.missingCredential(ctx, cfg.Provider, "body", cfg.BodyValueEnv)
+	}
+	return setBodyField(cfg.Provider, mapped, cfg.BodyField, value)
+}
+
+// setBodyField sets one field on a JSON object body, keeping every other field.
+func setBodyField(provider string, body []byte, field, value string) ([]byte, error) {
+	fields := map[string]json.RawMessage{}
+	if len(bytes.TrimSpace(body)) > 0 {
+		if err := json.Unmarshal(body, &fields); err != nil {
+			return nil, util.DoNotRetry(fmt.Errorf(
+				"%s: authScheme body needs the mapped request to be a JSON object: %w", provider, err))
+		}
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return nil, util.DoNotRetry(fmt.Errorf("%s: could not encode the body credential: %w", provider, err))
+	}
+	fields[field] = encoded
+	return json.Marshal(fields)
+}
+
 // authenticate presents this provider's credentials, read from the environment
-// at call time so a rotated secret takes effect without a restart.
-func (s *Step) authenticate(auth *authenticator, req *http.Request) error {
+// at call time so a rotated secret takes effect without a restart, plus the
+// farmer's session if this call carries one.
+func (s *Step) authenticate(auth *authenticator, session sessionCredential, req *http.Request) error {
 	cfg := auth.cfg
 	switch cfg.Scheme {
 	case util.AuthSchemeBasic:
@@ -327,12 +580,12 @@ func (s *Step) authenticate(auth *authenticator, req *http.Request) error {
 		req.Header.Set("Authorization", "Bearer "+token)
 
 	case util.AuthSchemeTokenHeader:
-		// Exchanged like tokenQuery, sent bare in the header.
+		// Exchanged like tokenQuery, sent in the header behind the optional prefix.
 		token, err := s.providerToken(req.Context(), auth)
 		if err != nil {
 			return err
 		}
-		req.Header.Set(cfg.HeaderName, token)
+		req.Header.Set(cfg.HeaderName, strings.TrimSpace(cfg.TokenHeaderPrefix+" "+token))
 
 	case util.AuthSchemeTokenQuery:
 		// Exchanged like oauth2, placed like query: the same held token, put
@@ -344,6 +597,27 @@ func (s *Step) authenticate(auth *authenticator, req *http.Request) error {
 		query := req.URL.Query()
 		query.Set(cfg.QueryName, token)
 		req.URL.RawQuery = query.Encode()
+	}
+
+	// A second credential this deployment holds. PMFBY's insurance API wants
+	// both an exchanged token and a fixed password on one request, and a
+	// scheme sends exactly one thing.
+	if cfg.ExtraHeaderName != "" {
+		value := os.Getenv(cfg.ExtraHeaderValueEnv)
+		if value == "" {
+			return s.missingCredential(req.Context(), cfg.Provider, "extraHeader",
+				cfg.ExtraHeaderValueEnv)
+		}
+		req.Header.Set(cfg.ExtraHeaderName, value)
+	}
+
+	// The farmer's session, set AFTER the switch so it rides beside the
+	// deployment's own credential rather than instead of it. AIF checks two
+	// things on the same request: the service apiKey that says which
+	// integrator is calling, and the bearer that says which farmer consented.
+	// A scheme cannot express that, because a binding has exactly one.
+	if session.Name != "" && session.Value != "" {
+		req.Header.Set(session.Name, session.Value)
 	}
 	return nil
 }

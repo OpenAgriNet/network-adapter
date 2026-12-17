@@ -42,11 +42,12 @@ response: |
         ? $d & "T00:00:00+05:30"
     );
 
-    /* Blockers: every field of the beneficiary-status answer except its flag and
-       message is a phrase; "No errors" means none. Phrases first, then codes. */
+    /* Blockers: every field of the beneficiary-status answer except its flag, message
+       and the NPCI and eKYC statuses ("NPCI Seeded" is not a blocker); "No errors" means none. */
     $beneficiaryStatus := response._beneficiaryStatus;
     $blockerCodes := { "income tax payee": "IncomeTaxPayee", "land seeding, kys": "LandSeedingPending" };
-    $notBlockers := ["Rsponce", "Responce", "Status", "status", "Message", "message"];
+    $notBlockers := ["Rsponce", "Responce", "Status", "status", "Message", "message",
+                     "NPCI_Seeding_Status", "eKYC_Status"];
     $blockerFields := $sort($filter($keys($beneficiaryStatus), function($k) { $not($k in $notBlockers) }));
     $blockerPhrases := $distinct($filter(
       $map($blockerFields, function($k) { $text($lookup($beneficiaryStatus, $k)) }),

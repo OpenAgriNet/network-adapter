@@ -115,6 +115,18 @@ type ActionPlan struct {
 	Method string
 	Path   string
 
+	// SendsBody carries the operation's requestBody declaration, for the
+	// upstreams whose method alone does not settle the question. OpenAPI 3.1
+	// permits a requestBody on GET, and an upstream can require one: AIF's
+	// loan status and ticket list read their parameter from the body of a GET
+	// and answer "Request body is empty." without it, while refusing POST
+	// outright. The method says no body and the contract says body, so the
+	// contract is carried here rather than special-cased by participant.
+	//
+	// False leaves HasBody(Method) in charge, which is every upstream today
+	// bar that one.
+	SendsBody bool
+
 	// Mappings references one file carrying BOTH directions for this action.
 	// One file rather than two because the response mapping usually depends on
 	// what the request mapping did -- swapping GeoJSON coordinates into named

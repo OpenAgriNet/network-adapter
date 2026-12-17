@@ -84,11 +84,19 @@ const (
 	// tokenQuery's login exchange, but the token is sent bare (no "Bearer")
 	// in the configured header.
 	AuthSchemeTokenHeader = "tokenHeader"
+
+	// The credential goes in a field of the JSON request body, for an upstream
+	// that rejects it in a header or the query string.
+	AuthSchemeBody = "body"
 )
 
 // CodeUpstreamUnavailable: the provider could not be reached or failed. Not
 // this adapter's fault and not the caller's.
 const CodeUpstreamUnavailable = "NET_DOWNSTREAM_UNAVAILABLE"
+
+// UserAgent names the adapter on every call it makes. Some provider gateways
+// refuse Go's default name; Agmarknet's answers it with a 403.
+const UserAgent = "network-adapter"
 
 // How early an exchanged token stops being trusted. Must exceed the round trip
 // to the provider, so a request that passed the expiry check cannot arrive
@@ -97,3 +105,10 @@ const CodeUpstreamUnavailable = "NET_DOWNSTREAM_UNAVAILABLE"
 // Applied to oauth2's expires_in and to tokenQuery's configured tokenTtl
 // alike: both are a claim about a lifetime, and the same race sits under both.
 const TokenRefreshSkew = 60 * time.Second
+
+// How a token request is written. JSON is the default; an issuer that wants
+// application/x-www-form-urlencoded is told so with TokenEncodingForm.
+const (
+	TokenEncodingJSON = "json"
+	TokenEncodingForm = "form"
+)
