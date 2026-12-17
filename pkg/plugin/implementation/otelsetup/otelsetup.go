@@ -45,6 +45,8 @@ type Config struct {
 	Producer          string `yaml:"producer"`
 	ProducerType      string `yaml:"producerType"`
 	CacheTTL          int64  `yaml:"cacheTTL"`
+	TraceBatchSize    int    `yaml:"traceBatchSize"`
+	AuditBatchSize    int    `yaml:"auditBatchSize"`
 }
 
 // DefaultConfig returns sensible defaults for telemetry configuration.
@@ -57,6 +59,8 @@ func DefaultConfig() *Config {
 		DeviceID:       "beckn-onix-device",
 		OtlpEndpoint:   "localhost:4317",
 		TimeInterval:   5,
+		TraceBatchSize: 64,
+		AuditBatchSize: 128,
 	}
 }
 
@@ -107,12 +111,22 @@ func (Setup) New(ctx context.Context, cfg *Config) (*telemetry.Provider, error) 
 	if cfg.TimeInterval == 0 {
 		cfg.TimeInterval = DefaultConfig().TimeInterval
 	}
+	if cfg.TraceBatchSize == 0 {
+		cfg.TraceBatchSize = DefaultConfig().TraceBatchSize
+	}
+	if cfg.AuditBatchSize == 0 {
+		cfg.AuditBatchSize = DefaultConfig().AuditBatchSize
+	}
 
 	if !cfg.EnableMetrics && !cfg.EnableTracing && !cfg.EnableLogs {
 		log.Info(ctx, "OpenTelemetry metrics, tracing, and logs are all disabled")
 		return &telemetry.Provider{
 			Shutdown: func(context.Context) error { return nil },
 		}, nil
+	}
+
+	for _, warning := range batchSizeWarnings(cfg, telemetry.SpanBodyBytes(), telemetry.AuditBodyBytes()) {
+		log.Warnf(ctx, "Telemetry batch size: %s", warning)
 	}
 
 	baseAttrs := buildBaseAttrs(cfg)
@@ -148,10 +162,10 @@ func (Setup) New(ctx context.Context, cfg *Config) (*telemetry.Provider, error) 
 		if err != nil {
 			return nil, fmt.Errorf("failed to create OTLP trace exporter: %w", err)
 		}
-		traceProvider = trace.NewTracerProvider(trace.WithBatcher(traceExporter), trace.WithResource(resTrace))
+		traceProvider = trace.NewTracerProvider(trace.WithBatcher(traceExporter, trace.WithMaxExportBatchSize(cfg.TraceBatchSize)), trace.WithResource(resTrace))
 		otel.SetTracerProvider(traceProvider)
-		log.Infof(ctx, "OpenTelemetry tracing initialized for service=%s (OTLP endpoint=%s)",
-			cfg.ServiceName, cfg.OtlpEndpoint)
+		log.Infof(ctx, "OpenTelemetry tracing initialized for service=%s (OTLP endpoint=%s, batch size=%d)",
+			cfg.ServiceName, cfg.OtlpEndpoint, cfg.TraceBatchSize)
 	}
 
 	var logProvider *logsdk.LoggerProvider
@@ -164,10 +178,12 @@ func (Setup) New(ctx context.Context, cfg *Config) (*telemetry.Provider, error) 
 		if err != nil {
 			return nil, fmt.Errorf("failed to create OTLP logs exporter: %w", err)
 		}
-		processor := logsdk.NewBatchProcessor(logExporter)
+		processor := logsdk.NewBatchProcessor(logExporter, logsdk.WithExportMaxBatchSize(cfg.AuditBatchSize))
 		logProvider = logsdk.NewLoggerProvider(logsdk.WithProcessor(processor), logsdk.WithResource(resAudit))
 		global.SetLoggerProvider(logProvider)
 		telemetry.SetLogsEnabled(true)
+		log.Infof(ctx, "OpenTelemetry audit logs initialized (OTLP endpoint=%s, batch size=%d)",
+			cfg.OtlpEndpoint, cfg.AuditBatchSize)
 	}
 
 	return &telemetry.Provider{

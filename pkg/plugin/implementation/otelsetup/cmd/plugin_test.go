@@ -460,3 +460,45 @@ func TestMetricsProviderNew_NetworkMetrics(t *testing.T) {
 		_ = cleanup()
 	}
 }
+
+func TestMetricsProviderNew_SpanBodyBytes(t *testing.T) {
+	previous := telemetry.SpanBodyBytes()
+	t.Cleanup(func() { telemetry.SetSpanBodyBytes(previous) })
+
+	for raw, want := range map[string]int{"4096": 4096, "0": 0, "-1": previous, "lots": previous} {
+		telemetry.SetSpanBodyBytes(previous)
+		provider, cleanup, err := metricsProvider{}.New(context.Background(),
+			map[string]string{"enableMetrics": "false", "spanBodyBytes": raw})
+		require.NoError(t, err)
+		require.NotNil(t, provider)
+		assert.Equal(t, want, telemetry.SpanBodyBytes(), "spanBodyBytes %q", raw)
+		if cleanup != nil {
+			_ = cleanup()
+		}
+	}
+}
+
+func TestMetricsProviderNew_AuditBodyBytes(t *testing.T) {
+	previous := telemetry.AuditBodyBytes()
+	t.Cleanup(func() { telemetry.SetAuditBodyBytes(previous) })
+
+	for raw, want := range map[string]int{"4096": 4096, "0": 0, "-1": previous, "lots": previous} {
+		telemetry.SetAuditBodyBytes(previous)
+		provider, cleanup, err := metricsProvider{}.New(context.Background(),
+			map[string]string{"enableMetrics": "false", "auditBodyBytes": raw})
+		require.NoError(t, err)
+		require.NotNil(t, provider)
+		assert.Equal(t, want, telemetry.AuditBodyBytes(), "auditBodyBytes %q", raw)
+		if cleanup != nil {
+			_ = cleanup()
+		}
+	}
+}
+
+func TestParseBatchSize(t *testing.T) {
+	for raw, want := range map[string]int{"64": 64, "": 0, "0": 0, "-5": 0, "lots": 0} {
+		got := parseBatchSize(context.Background(), map[string]string{"traceBatchSize": raw}, "traceBatchSize")
+		assert.Equal(t, want, got, "traceBatchSize %q", raw)
+	}
+	assert.Equal(t, 0, parseBatchSize(context.Background(), map[string]string{}, "traceBatchSize"))
+}
