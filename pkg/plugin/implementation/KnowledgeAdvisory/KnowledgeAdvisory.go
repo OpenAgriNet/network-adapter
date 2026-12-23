@@ -1,7 +1,7 @@
-// Package KnowledgeAdvisory serves the network's knowledge advisory capability.
+// Package KnowledgeAdvisory serves the network's knowledge search capability.
 //
 // One package per schema pack family, so which plugin owns a capability is
-// readable from its binding key: openagrinet:KnowledgeAdvisory is this one's,
+// readable from its binding key: openagrinet:KnowledgeResource is this one's,
 // openagrinet:MandiPrice is MandiPrice's.
 //
 // Almost nothing lives here, and that is the point. Recognising a capability,
@@ -11,8 +11,8 @@
 //
 // The upstream this was written against is a retrieval service: it takes a
 // query and answers with ranked passages from a document corpus. Turning the
-// caller's topics into that query, and those passages into an advisory, is
-// entirely the mapping's work -- so this package is a name and nothing else.
+// caller's topics into that query, and those passages into KnowledgeResource
+// entries, is entirely the mapping's work -- so this package is a name and nothing else.
 // See prerequisites.go for why that is worth stating rather than assuming.
 package KnowledgeAdvisory
 

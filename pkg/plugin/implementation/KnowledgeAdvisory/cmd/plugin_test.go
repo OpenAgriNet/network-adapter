@@ -50,14 +50,14 @@ func TestParseConfig(t *testing.T) {
 			// static value in an environment variable is wrong twice a day.
 			name: "reads the oauth2 settings this capability needs",
 			config: map[string]string{
-				"bindingKeys":                        "knowledge-provider|openagrinet:KnowledgeAdvisory",
+				"bindingKeys":                        "knowledge-provider|openagrinet:KnowledgeResource",
 				"authScheme-knowledge-provider":      "oauth2",
 				"tokenUrl-knowledge-provider":        "https://issuer.invalid/token",
 				"clientIdEnv-knowledge-provider":     "KNOWLEDGE_CLIENT_ID",
 				"clientSecretEnv-knowledge-provider": "KNOWLEDGE_CLIENT_SECRET",
 			},
 			expected: &KnowledgeAdvisory.Config{
-				BindingKeys: []string{"knowledge-provider|openagrinet:KnowledgeAdvisory"},
+				BindingKeys: []string{"knowledge-provider|openagrinet:KnowledgeResource"},
 				AuthByProvider: map[string]*common.AuthProfile{
 					"knowledge-provider": {
 						Provider:        "knowledge-provider",
@@ -75,8 +75,8 @@ func TestParseConfig(t *testing.T) {
 			// itself.
 			name: "reads a profile per provider",
 			config: map[string]string{
-				"bindingKeys": "knowledge-provider|openagrinet:KnowledgeAdvisory," +
-					"vistaar-two|openagrinet:KnowledgeAdvisory",
+				"bindingKeys": "knowledge-provider|openagrinet:KnowledgeResource," +
+					"vistaar-two|openagrinet:KnowledgeResource",
 				"authScheme-knowledge-provider":      "oauth2",
 				"tokenUrl-knowledge-provider":        "https://issuer.invalid/token",
 				"clientIdEnv-knowledge-provider":     "ID",
@@ -87,8 +87,8 @@ func TestParseConfig(t *testing.T) {
 			},
 			expected: &KnowledgeAdvisory.Config{
 				BindingKeys: []string{
-					"knowledge-provider|openagrinet:KnowledgeAdvisory",
-					"vistaar-two|openagrinet:KnowledgeAdvisory",
+					"knowledge-provider|openagrinet:KnowledgeResource",
+					"vistaar-two|openagrinet:KnowledgeResource",
 				},
 				AuthByProvider: map[string]*common.AuthProfile{
 					"knowledge-provider": {
@@ -112,13 +112,13 @@ func TestParseConfig(t *testing.T) {
 			// field name in front is what the split anchors on.
 			name: "reads a dotted participant id",
 			config: map[string]string{
-				"bindingKeys":                  "provider.oan.dev|openagrinet:KnowledgeAdvisory",
+				"bindingKeys":                  "provider.oan.dev|openagrinet:KnowledgeResource",
 				"authScheme-provider.oan.dev":  "basic",
 				"usernameEnv-provider.oan.dev": "P_USER",
 				"passwordEnv-provider.oan.dev": "P_PASS",
 			},
 			expected: &KnowledgeAdvisory.Config{
-				BindingKeys: []string{"provider.oan.dev|openagrinet:KnowledgeAdvisory"},
+				BindingKeys: []string{"provider.oan.dev|openagrinet:KnowledgeResource"},
 				AuthByProvider: map[string]*common.AuthProfile{
 					"provider.oan.dev": {
 						Provider:    "provider.oan.dev",
@@ -135,7 +135,7 @@ func TestParseConfig(t *testing.T) {
 			// reads as the provider rejecting us.
 			name: "refuses a step-wide authScheme",
 			config: map[string]string{
-				"bindingKeys": "knowledge-provider|openagrinet:KnowledgeAdvisory",
+				"bindingKeys": "knowledge-provider|openagrinet:KnowledgeResource",
 				"authScheme":  "oauth2",
 			},
 			expectedErr: "auth is per provider now",
@@ -143,7 +143,7 @@ func TestParseConfig(t *testing.T) {
 		{
 			name: "refuses a misspelled credential setting",
 			config: map[string]string{
-				"bindingKeys":                    "knowledge-provider|openagrinet:KnowledgeAdvisory",
+				"bindingKeys":                    "knowledge-provider|openagrinet:KnowledgeResource",
 				"authScheeme-knowledge-provider": "oauth2",
 			},
 			expectedErr: "is not a credential setting",
@@ -151,7 +151,7 @@ func TestParseConfig(t *testing.T) {
 		{
 			name: "refuses a setting that names no provider",
 			config: map[string]string{
-				"bindingKeys": "knowledge-provider|openagrinet:KnowledgeAdvisory",
+				"bindingKeys": "knowledge-provider|openagrinet:KnowledgeResource",
 				"authScheme-": "oauth2",
 			},
 			expectedErr: "names no provider",
@@ -345,7 +345,7 @@ func TestNew(t *testing.T) {
 		defer func() { newStepFunc = original }()
 
 		_, closer, err := knowledgeAdvisoryProvider{}.New(context.Background(), nil, stubRegistry{}, stubMapper{},
-			map[string]string{"bindingKeys": "knowledge-provider|openagrinet:KnowledgeAdvisory"})
+			map[string]string{"bindingKeys": "knowledge-provider|openagrinet:KnowledgeResource"})
 		if err != nil {
 			t.Fatalf("New() returned an unexpected error: %v", err)
 		}
@@ -370,7 +370,7 @@ func TestNew(t *testing.T) {
 		defer func() { newStepFunc = original }()
 
 		_, _, err := knowledgeAdvisoryProvider{}.New(context.Background(), nil, stubRegistry{}, stubMapper{},
-			map[string]string{"bindingKeys": "knowledge-provider|openagrinet:KnowledgeAdvisory"})
+			map[string]string{"bindingKeys": "knowledge-provider|openagrinet:KnowledgeResource"})
 		if !errors.Is(err, wanted) {
 			t.Errorf("New() error = %v, want it to wrap %v", err, wanted)
 		}

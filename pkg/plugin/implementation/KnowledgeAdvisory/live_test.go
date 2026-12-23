@@ -89,10 +89,10 @@ func TestLiveEndToEnd(t *testing.T) {
 	}
 	defer closeMapper()
 
-	const key = "knowledge-provider|openagrinet:KnowledgeAdvisory"
+	const key = "knowledge-provider|openagrinet:KnowledgeResource"
 	registry := &stubRegistry{plan: &model.ProviderRecord{
 		BindingKey: key, ParticipantID: "knowledge-provider",
-		CapabilityCode: "openagrinet:KnowledgeAdvisory", BaseURL: base,
+		CapabilityCode: "openagrinet:KnowledgeResource", BaseURL: base,
 		Actions: map[string]model.ActionPlan{
 			"select": {Method: http.MethodPost, Path: "/docs-pipeline-api/search",
 				Mappings:  mappings.URL + "/knowledge-advisory.select.yaml",
