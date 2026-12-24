@@ -35,12 +35,12 @@ const mappingsDir = "../../../../config/mappings/knowledge"
 // declares -- a mismatch would apply a correct mapping to the wrong call.
 const shippedMapping = "knowledge-advisory.select.yaml"
 
-const shippedCapability = "openagrinet:KnowledgeAdvisory"
+const shippedCapability = "openagrinet:KnowledgeResource"
 
 const shippedBindingKey = "knowledge-provider|" + shippedCapability
 
-// selectRequest is a KnowledgeAdvisory select in OnDemand mode: it carries the
-// topics to search for and the languages it can read, and no advisory of its
+// selectRequest is a KnowledgeResource select in OnDemand mode: it carries the
+// topics to search for and the languages it can read, and no content of its
 // own -- the pack's OnDemand branch requires exactly those two.
 const selectRequest = `{
   "context": { "version": "2.0.0", "action": "select", "receiverId": "oan.test",
@@ -53,8 +53,8 @@ const selectRequest = `{
     "resources": [{
       "id": "res:knowledge-advisory:schemes:ondemand",
       "resourceAttributes": {
-        "@context": "https://openagrinet.github.io/network-specs/schema/KnowledgeAdvisory/v0.1/context.jsonld",
-        "@type": "openagrinet:KnowledgeAdvisory",
+        "@context": "https://openagrinet.github.io/network-specs/schema/KnowledgeResource/v0.2/context.jsonld",
+        "@type": "openagrinet:KnowledgeResource",
         "informationMode": "OnDemand",
         "topics": ["gruha jyoti scheme eligibility"],
         "languages": ["en"]
@@ -240,13 +240,13 @@ func runShippedWith(t *testing.T, request, providerBody string) (map[string]any,
 	return sent, answer
 }
 
-// attributesOf returns the nth advisory's attributes. There is one resource per
+// attributesOf returns the nth resource's attributes. There is one resource per
 // DOCUMENT, so the fixture's four hits over two documents produce two.
 func attributesOf(t *testing.T, answer map[string]any, n int) map[string]any {
 	t.Helper()
 	res := resourcesOf(t, answer)
 	if len(res) <= n {
-		t.Fatalf("wanted advisory %d, but the answer carries %d resources", n, len(res))
+		t.Fatalf("wanted resource %d, but the answer carries %d resources", n, len(res))
 	}
 	attrs, ok := res[n].(map[string]any)["resourceAttributes"].(map[string]any)
 	if !ok {
@@ -349,10 +349,10 @@ func TestShippedMappingChoosesTheCorpusFromSubjectCategories(t *testing.T) {
 	}
 }
 
-// The answer is a Direct advisory: the caller asked a question and this
+// The answer is a set of Direct resources: the caller asked a question and this
 // payload carries the response, so it must not claim OnDemand -- that would
 // tell the caller to invoke a provider it just invoked.
-func TestShippedMappingAnswersWithADirectAdvisory(t *testing.T) {
+func TestShippedMappingAnswersWithADirectResource(t *testing.T) {
 	_, answer := runShipped(t, selectRequest)
 	attrs := attributesOf(t, answer, 0)
 
@@ -362,17 +362,22 @@ func TestShippedMappingAnswersWithADirectAdvisory(t *testing.T) {
 	if got := attrs["@type"]; got != shippedCapability {
 		t.Errorf("@type = %v, want %s", got, shippedCapability)
 	}
-	// Every field the pack's Direct branch requires.
-	for _, required := range []string{"topics", "issuedAt", "recommendations", "source"} {
-		if _, ok := attrs[required]; !ok {
-			t.Errorf("the advisory omits %q, which Direct requires", required)
+	for _, carried := range []string{"topics", "content", "provenance"} {
+		if _, ok := attrs[carried]; !ok {
+			t.Errorf("the resource omits %q", carried)
+		}
+	}
+	// A retrieved passage is not an advisory issued now.
+	for _, advisoryOnly := range []string{"issuedAt", "recommendations", "rationale", "source"} {
+		if v, present := attrs[advisoryOnly]; present {
+			t.Errorf("the resource still carries the advisory field %q = %v", advisoryOnly, v)
 		}
 	}
 }
 
 // ONE RESOURCE PER HIT, keyed on hits[]._id. Four hits carry four distinct
 // passages in this corpus -- no two share a text checksum -- so each becomes
-// its own advisory. Two hits can share a doc_id and still be separate
+// its own resource. Two hits can share a doc_id and still be separate
 // passages from different ingestion runs, which is why _id and not doc_id
 // identifies a resource.
 func TestShippedMappingEmitsOneResourcePerHit(t *testing.T) {
@@ -399,27 +404,27 @@ func TestShippedMappingEmitsOneResourcePerHit(t *testing.T) {
 		}
 	}
 
-	// Every advisory holds exactly its own passage, and they are all different.
+	// Every resource holds exactly its own passage, and they are all different.
 	messages := map[string]bool{}
 	for i := range res {
 		attrs := attributesOf(t, answer, i)
-		recs, _ := attrs["recommendations"].([]any)
-		if len(recs) != 1 {
-			t.Fatalf("resource %d has %d recommendations, want exactly 1", i, len(recs))
+		content, _ := attrs["content"].([]any)
+		if len(content) != 1 {
+			t.Fatalf("resource %d has %d content entries, want exactly 1", i, len(content))
 		}
-		msg, _ := recs[0].(map[string]any)["message"].(string)
+		msg, _ := content[0].(map[string]any)["inlineContent"].(string)
 		if strings.TrimSpace(msg) == "" {
-			t.Errorf("resource %d carries no message", i)
+			t.Errorf("resource %d carries no passage", i)
 		}
 		if messages[msg] {
-			t.Errorf("resource %d repeats another advisory's passage", i)
+			t.Errorf("resource %d repeats another resource's passage", i)
 		}
 		messages[msg] = true
 	}
 }
 
-// No advisory may take a label from a hit other than its own. Only the
-// scheme-typed hit carries a scheme_name, so exactly one advisory may show it;
+// No resource may take a label from a hit other than its own. Only the
+// scheme-typed hit carries a scheme_name, so exactly one resource may show it;
 // anything else naming itself "Telangana Gruha Jyoti" is borrowing.
 func TestShippedMappingNeverBorrowsAnotherHitsName(t *testing.T) {
 	_, answer := runShipped(t, selectRequest)
@@ -434,7 +439,7 @@ func TestShippedMappingNeverBorrowsAnotherHitsName(t *testing.T) {
 		}
 	}
 	if scheme != 1 {
-		t.Errorf("%d advisories claim the scheme name, want 1 -- only one hit carries scheme_name", scheme)
+		t.Errorf("%d resources claim the scheme name, want 1 -- only one hit carries scheme_name", scheme)
 	}
 }
 func TestShippedMappingDerivesTopicsAndLanguageFromTheResponse(t *testing.T) {
@@ -448,23 +453,27 @@ func TestShippedMappingDerivesTopicsAndLanguageFromTheResponse(t *testing.T) {
 	if langs, _ := attrs["languages"].([]any); len(langs) != 1 || langs[0] != "en" {
 		t.Errorf("languages = %v, want the derived [en]", langs)
 	}
-	recs, _ := attrs["recommendations"].([]any)
-	if len(recs) == 0 {
-		t.Fatal("no recommendations")
+	content, _ := attrs["content"].([]any)
+	if len(content) == 0 {
+		t.Fatal("no content")
 	}
-	for i, r := range recs {
-		if lang := r.(map[string]any)["language"]; lang != "en" {
-			t.Errorf("recommendation %d language = %v, want en", i, lang)
+	for i, c := range content {
+		entry := c.(map[string]any)
+		if lang := entry["language"]; lang != "en" {
+			t.Errorf("content %d language = %v, want en", i, lang)
 		}
-		if msg, _ := r.(map[string]any)["message"].(string); strings.TrimSpace(msg) == "" {
-			t.Errorf("recommendation %d carries no message", i)
+		if mediaType := entry["mediaType"]; mediaType != "text/markdown" {
+			t.Errorf("content %d mediaType = %v, want text/markdown", i, mediaType)
+		}
+		if text, _ := entry["inlineContent"].(string); strings.TrimSpace(text) == "" {
+			t.Errorf("content %d carries no passage", i)
 		}
 	}
 }
 
 // With no source for topics at all -- category_tags blank AND no
 // effective_config.query -- the key is omitted rather than emitted as an empty
-// array. [] would assert "this advisory covers no topics"; absence reports that
+// array. [] would assert "this resource covers no topics"; absence reports that
 // nothing was available to say.
 func TestShippedMappingOmitsTopicsWhenNothingSuppliesThem(t *testing.T) {
 	_, answer := runShippedWith(t, selectRequest,
@@ -501,7 +510,8 @@ func TestShippedMappingLeavesAnUnnamedSourceBlank(t *testing.T) {
 			_, answer := runShippedWith(t, selectRequest,
 				`{"candidate_count":1,"final_count":1,"hits":[`+tc.hit+`]}`)
 			attrs := attributesOf(t, answer, 0)
-			source, _ := attrs["source"].(map[string]any)
+			provenance, _ := attrs["provenance"].(map[string]any)
+			source, _ := provenance["source"].(map[string]any)
 
 			name, present := source["sourceName"]
 			if !present {
@@ -531,9 +541,10 @@ func TestShippedMappingNamesTheDocumentAsTheSource(t *testing.T) {
 	seenIDs := map[string]bool{}
 	for i := range res {
 		attrs := attributesOf(t, answer, i)
-		source, ok := attrs["source"].(map[string]any)
+		provenance, _ := attrs["provenance"].(map[string]any)
+		source, ok := provenance["source"].(map[string]any)
 		if !ok {
-			t.Fatalf("resource %d carries no source", i)
+			t.Fatalf("resource %d carries no provenance.source", i)
 		}
 		id, _ := source["sourceId"].(string)
 		if id == "" {
@@ -561,7 +572,7 @@ func TestShippedMappingNamesTheDocumentAsTheSource(t *testing.T) {
 	}
 	for _, want := range wantDocIDs {
 		if !seenIDs[want] {
-			t.Errorf("no advisory names doc_id %q as its source", want)
+			t.Errorf("no resource names doc_id %q as its source", want)
 		}
 	}
 }
@@ -640,10 +651,32 @@ func TestShippedMappingDescribesEachPassageBySection(t *testing.T) {
 			t.Errorf("resource %d shortDesc = %q, which is not that hit's section", i, short)
 		}
 
-		// supportingResourceIds must be gone from every advisory.
+		// supportingResourceIds must be gone from every resource.
 		attrs := attributesOf(t, answer, i)
 		if v, present := attrs["supportingResourceIds"]; present {
 			t.Errorf("resource %d still carries supportingResourceIds = %v", i, v)
 		}
+	}
+}
+
+// The provider the caller selected scopes the search.
+func TestShippedMappingScopesTheSearchToTheSelectedProvider(t *testing.T) {
+	sent, _ := runShipped(t, selectRequest)
+	if got := sent["provider_id"]; got != "knowledge-provider" {
+		t.Errorf("provider_id = %v, want the offer's provider knowledge-provider", got)
+	}
+}
+
+// A hit with no is_reference field is a normal passage. Only is_reference true
+// is dropped.
+func TestShippedMappingKeepsAHitWithNoIsReference(t *testing.T) {
+	_, answer := runShippedWith(t, selectRequest,
+		`{"candidate_count":2,"final_count":2,"hits":[
+		   {"_id":"h1","doc_id":"d1","_score":0.5,"text":"no flag","name_en":"A"},
+		   {"_id":"h2","doc_id":"d2","_score":0.4,"text":"a reference","name_en":"B","is_reference":true}]}`)
+
+	res := resourcesOf(t, answer)
+	if len(res) != 1 || fmt.Sprint(res[0].(map[string]any)["id"]) != "h1" {
+		t.Fatalf("resources = %v, want only h1: no flag is kept, is_reference true is dropped", res)
 	}
 }

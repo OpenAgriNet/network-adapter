@@ -2224,3 +2224,68 @@ func TestWithoutDetails(t *testing.T) {
 		t.Errorf("withoutDetails() = %q, want the reason trimmed", got)
 	}
 }
+
+const mandiPackLikeNetworkSpecs = `openapi: 3.1.0
+info:
+  title: mandi
+  version: "1"
+paths: {}
+components:
+  schemas:
+    MandiPrice:
+      type: object
+      x-jsonld:
+        "@type": openagrinet:MandiPrice
+      x-oan-schema-by-action:
+        select: MandiPriceSelectPayload
+        on_select: MandiPriceSelectPayload
+      required: ["@context", "@type", market]
+      properties:
+        "@context": {type: string}
+        "@type": {type: string}
+        market: {type: object}
+    MandiPriceSelectPayload:
+      type: object
+      required: ["@context", "@type"]
+      properties:
+        "@context": {type: string}
+        "@type": {type: string}
+`
+
+// A nearby-prices select names a point and no market, so it must pass; the
+// catalog a discover answer carries is the same entity and must still need one.
+func TestValidateReferencedObject_SelectNeedsNoMarketButTheCatalogDoes(t *testing.T) {
+	pack := serveSchema(t, mandiPackLikeNetworkSpecs)
+	host, err := url.Parse(pack.URL)
+	if err != nil {
+		t.Fatalf("failed to parse the test server URL: %v", err)
+	}
+	withoutMarket := map[string]interface{}{"@context": pack.URL + "/context.jsonld", "@type": "openagrinet:MandiPrice"}
+	withMarket := map[string]interface{}{"@context": pack.URL + "/context.jsonld", "@type": "openagrinet:MandiPrice",
+		"market": map[string]interface{}{"marketName": "Adoni APMC"}}
+
+	for _, tt := range []struct {
+		name    string
+		action  string
+		data    map[string]interface{}
+		wantErr bool
+	}{
+		{"select with no market passes", "select", withoutMarket, false},
+		{"on_select with no market passes", "on_select", withoutMarket, false},
+		{"on_discover with no market is refused", "on_discover", withoutMarket, true},
+		{"on_discover with a market passes", "on_discover", withMarket, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			obj := referencedObject{Path: "message.test", Context: pack.URL + "/context.jsonld",
+				Type: "openagrinet:MandiPrice", Data: tt.data}
+			err := newSchemaCache(10).validateReferencedObject(context.Background(), obj, tt.action,
+				1*time.Hour, 30*time.Second, []string{host.Host}, false)
+			if tt.wantErr && err == nil {
+				t.Fatal("expected the schema to refuse this, but it passed")
+			}
+			if !tt.wantErr && err != nil {
+				t.Fatalf("expected the schema to accept this, got %v", err)
+			}
+		})
+	}
+}
